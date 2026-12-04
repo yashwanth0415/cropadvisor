@@ -2,7 +2,7 @@
 
 **Climate Saathi — Climate alerts. Crop guidance. Safer farming.**
 
-PlantPulse is a farmer-facing, mobile-first crop planning application. A farmer can begin with **only a village, town, district or phone location**. The home dashboard then shows crops that may fit the location and current crop season. Soil type, pH and a soil-test report are optional refinements—not prerequisites.
+Climate Saathi is a farmer-facing, mobile-first crop planning application with live model-based weather, official ENSO context and an AI farming help desk. A farmer can begin with **only a village, town, district or phone location**. The home dashboard then shows crops that may fit the location and current crop season. Soil type, pH and a soil-test report are optional refinements—not prerequisites.
 
 ## Run locally
 
@@ -36,7 +36,7 @@ The local demo farm starts in **Warangal, Telangana**. Use the Crop Advisor loca
 
 ### Weather horizon — important distinction
 
-The landing page renders immediately; the chosen location’s weather and crop preview load in the background. The regular Open-Meteo forecast endpoint provides short-range weather (up to 16 days). The 90–120 day view comes from a **seasonal ensemble model**, not a day-by-day deterministic forecast. The seasonal model is regional guidance with uncertainty that increases with lead time; it must not be described as an exact forecast for a particular farm or a guaranteed rainfall amount. If seasonal data is unavailable, the app marks the outlook as unavailable/limited and does not label sample values as live weather.
+The landing page renders immediately; the chosen location’s weather and crop preview load in the background. The regular Open-Meteo forecast endpoint provides short-range weather (up to 16 days) for the saved latitude and longitude. The Best Match selection combines the most appropriate global/regional model sources for the coordinates; this is model-estimated weather, not a direct reading from a weather station on the farmer’s plot. Model availability and update times vary by provider. The 90–120 day view comes from a **seasonal ensemble model**, not a day-by-day deterministic forecast. The seasonal model is regional guidance with uncertainty that increases with lead time; it must not be described as an exact forecast for a particular farm or a guaranteed rainfall amount. If seasonal or short-range live data is unavailable, the app marks that data as unavailable and does not invent fallback temperatures, rainfall or probabilities.
 
 Open-Meteo references:
 
@@ -46,13 +46,15 @@ Open-Meteo references:
 
 ## Main product features
 
-- Separate PlantPulse marketing landing page with location preview; the page renders first and location data fills in asynchronously.
+- Mobile-first Climate Saathi landing page with location preview; the page renders first and location data fills in asynchronously.
 - Search a village, town or district; optional GPS detection.
 - Home dashboard automatically shows **Suitable crops on your land** without asking for soil inputs.
 - Location-based crop shortlist and transparent planning scores; without seasonal data the ranking is explicitly provisional.
 - Crop detail pages with growing duration, approximate growth stages, risk and irrigation guidance; long-range irrigation gaps are shown only when seasonal model data is present.
-- Current weather and 16-day forecast.
-- 90–120 day seasonal outlook split into 30-day periods.
+- Live Open-Meteo Best Match weather for saved farm coordinates, with source and valid-time labels; if live data fails, the app shows **Weather unavailable** instead of invented sample values.
+- Up to 16 days of forecast and an ECMWF seasonal ensemble outlook split into 30-day periods.
+- Official NOAA CPC ENSO phase and overlapping three-month probabilities, with bulletin issue date, refresh status and source links.
+- Ask Saathi farmer AI chat, using the selected language and the saved farm, current weather availability and active crop-task context.
 - Optional soil report section: soil type, pH, N, P and K.
 - My Farm profile, saved crops, crop calendar and in-app reminders.
 - Browser text-to-speech for crop advice in the selected language where the browser has a compatible voice.
@@ -102,7 +104,16 @@ Generate a strong secret:
 node -e "console.log(require('node:crypto').randomBytes(48).toString('hex'))"
 ```
 
-Weather and geocoding use Open-Meteo endpoints and do not require an API key. The app caches location weather briefly to reduce repeated requests.
+Weather and geocoding use Open-Meteo endpoints and do not require an API key. Weather results are cached briefly; use Refresh on the Weather page to force a new request.
+
+### Farmer AI assistant setup
+
+1. Create a Gemini API key in [Google AI Studio](https://aistudio.google.com/app/apikey).
+2. Add `GEMINI_API_KEY` to the server's environment/deployment secrets (or the local `.env` file). Never place it in frontend JavaScript, public config, Git, or a message to the assistant.
+3. Optionally set `GEMINI_MODEL=gemini-3.8-flash`; this is the default model in this integration.
+4. Restart the server and open **Ask Saathi**. The chat uses the farmer's saved language and farm context. Without a valid key, the UI shows that setup is required rather than pretending AI is connected.
+
+The chat endpoint is authenticated, uses the session CSRF check, limits per-user requests, and sends only the last few turns plus relevant farm context. It is an AI assistant, not a certified agronomist. Do not rely on it for exact pesticide/fertilizer dose, poisoning or emergency decisions. Confirm crop-protection advice with local KVK/agriculture department guidance.
 
 ## Deploy
 
@@ -139,9 +150,10 @@ This project is a functional product prototype, **not a certified agronomy decis
 - The liters-per-acre value is a rough conversion of the modeled water-depth gap and is shown before field losses and irrigation efficiency; do not treat it as an irrigation prescription.
 - A crop whose duration is longer than the available 120-day outlook is clearly marked as only partially assessed and receives a duration penalty.
 - Verify crop choice, seed variety, sowing window, pest and disease management and irrigation schedule with the local agriculture department/KVK/extension officer before planting.
-- The ENSO page remains a contextual/manual placeholder and is **not a live NOAA feed**. Do not infer a district's rainfall from an ENSO label alone.
+- ENSO status and probabilities are read from official NOAA CPC web pages. The integration displays the bulletin date and source; it does not translate a global ENSO phase into a village rainfall prediction or disaster warning. If retrieval or parsing fails, the phase is marked unavailable (or the last cached bulletin is labelled stale).
+- Weather comes from gridded forecast models. It is not a farm-level weather-station observation; local rain can differ significantly from model estimates. Use IMD/district alerts and on-field observations for high-impact decisions.
+- If live weather fails, the application does not display fabricated sample temperatures or rain chances. Crop recommendations are marked weather-limited until live data returns.
 - Browser speech depends on the device's language voice being available. Translations need native agricultural review before public release.
-- Weather fallback values, when shown, are labelled sample preview only. Do not use demo values to make field decisions.
 
 ## Project structure
 
@@ -159,7 +171,8 @@ plantpulse/
 │   └── sw.js                      # Service worker and push events
 ├── src/
 │   ├── db.js                      # Built-in SQLite and seed catalogue
-│   └── server.js                  # HTTP server, sessions, API and weather
+│   ├── server.js                  # HTTP server, sessions, API and weather
+│   └── integrations.js           # NOAA ENSO and Gemini farmer assistant
 ├── .env.example
 ├── Dockerfile
 ├── package.json
@@ -171,6 +184,6 @@ plantpulse/
 
 Saved crops can be started as crop journeys from **My Farm**. Starting a journey records the sowing date and creates a dated checklist from sowing through harvest. Tasks are planning prompts, not a substitute for variety-specific agricultural extension guidance; fertilizer and pesticide doses must be confirmed locally.
 
-Farmers can optionally add an international-format mobile number (India: +91 followed by the 10-digit number) and explicitly opt in to SMS alerts in Profile. SMS delivery is disabled until a site operator configures `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_NUMBER` in the server environment. The sender must be approved for the destination and comply with applicable telecom/DLT rules. Browser push remains separate and requires VAPID keys.
+Farmers can optionally add an international-format mobile number (India: +91 followed by the 10-digit number) and explicitly opt in to SMS alerts in Profile. SMS delivery is intentionally deferred for this phase. The profile consent and phone-number fields remain, but do not configure or rely on SMS delivery yet. Before enabling Indian SMS, select a compliant provider and complete the applicable DLT sender/template setup. Browser push remains separate and requires VAPID keys.
 
-**Climate-risk integrity:** the ENSO panel remains a manually configured context placeholder, not a live NOAA feed or district disaster predictor. ENSO phase alone cannot predict a local drought, flood or cyclone. Operational early warnings require dated verified official climate bulletins plus location-specific weather/hazard feeds, source attribution, lead time and uncertainty. The app must not issue fabricated alerts.
+**Climate-risk integrity:** ENSO is retrieved from NOAA CPC as global context, not as a district disaster predictor. ENSO phase alone cannot predict a local drought, flood or cyclone. Operational early warnings require dated official local hazard feeds, source attribution, lead time and uncertainty. The app must not issue fabricated alerts.
