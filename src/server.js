@@ -444,13 +444,22 @@ function climateData() {
   const update = get('SELECT * FROM climate_updates ORDER BY id DESC LIMIT 1');
   return { phase: selected, date: process.env.ENSO_UPDATED_AT || update?.status_date || new Date().toISOString().slice(0, 10), source: process.env.ENSO_SOURCE_URL || update?.source_url || 'https://www.cpc.ncep.noaa.gov/', isDemo: true, summary: safeText(process.env.ENSO_SUMMARY, 800) || (configured ? `The ENSO phase is configured as ${selected}. This is a manually supplied setting, not a live NOAA connection. Regional rainfall impacts vary and should be checked against current local forecasts.` : 'The current ENSO status is not connected to a verified live data feed in this starter project. Do not infer local rainfall from a global climate phase alone.'), risks: [{ title: 'Rainfall variability', level: 'Watch', text: 'Seasonal rainfall can vary substantially within a district.' }, { title: 'Dry spell risk', level: 'Monitor', text: 'Track local rainfall distribution and soil moisture, not only seasonal totals.' }, { title: 'Excess rainfall risk', level: 'Monitor', text: 'Review drainage and short-range rainfall warnings before field operations.' }, { title: 'Heat stress', level: 'Monitor', text: 'Follow local temperature forecasts and protect sensitive crop stages.' }] };
 }
+function dispatchDueCropTasks() {
+  try {
+    const due=all("SELECT t.id,t.title,t.instructions,t.due_date,p.user_id,c.name AS crop_name FROM crop_plan_tasks t JOIN crop_plans p ON p.id=t.plan_id JOIN crops c ON c.id=p.crop_id WHERE t.is_completed=0 AND t.reminder_sent_at IS NULL AND t.due_date<=date('now','+5 hours','+30 minutes') AND p.status='active' LIMIT 250");
+    for(const task of due){
+      notify(task.user_id,'reminder','medium',task.crop_name+': '+task.title,'Today’s farming step: '+task.instructions,'/#/farm');
+      run('UPDATE crop_plan_tasks SET reminder_sent_at=? WHERE id=?',[new Date().toISOString(),task.id]);
+    }
+  } catch(error) { console.warn('Crop task reminder check failed:',error.message); }
+}
 async function handleApi(req, res, url, body) {
   const pathname = url.pathname; const method = req.method;
   const { session, user } = getRequestUser(req);
   const needAuth = () => ensureAuth(res, user);
   const needWrite = () => needAuth() && ensureCsrf(req, res, session);
 
-  if (method === 'GET' && pathname === '/api/health') return sendJson(res, 200, { status: 'ok', app: 'PlantPulse', timestamp: new Date().toISOString(), runtime: process.version });
+  if (method === 'GET' && pathname === '/api/health') return sendJson(res, 200, { status: 'ok', app: 'Climate Saathi', timestamp: new Date().toISOString(), runtime: process.version });
   if (method === 'GET' && pathname === '/api/public/config') return sendJson(res, 200, { demoAvailable: process.env.NODE_ENV !== 'production' || process.env.SEED_DEMO === 'true' });
   if (method === 'GET' && pathname === '/api/session') return sendJson(res, 200, user ? { authenticated: true, user, farm: farmFor(user.id), csrf: session.csrf } : { authenticated: false });
   if (method === 'GET' && pathname === '/api/public/overview') {
@@ -708,8 +717,11 @@ const server = http.createServer(async (req, res) => {
 });
 
 initializeDatabase();
+// Daily task reminders are dispatched at approximately 05:30 Asia/Kolkata on UTC-hosted servers.
+dispatchDueCropTasks();
+const cropReminderTimer=setInterval(dispatchDueCropTasks,15*60*1000); cropReminderTimer.unref();
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`\n🌱 PlantPulse is running at http://localhost:${PORT}`);
+  console.log(`\n🌱 Climate Saathi is running at http://localhost:${PORT}`);
   if (process.env.NODE_ENV !== 'production' || process.env.SEED_DEMO === 'true') console.log('Local demo login: demo@plantpulse.in / PlantPulse@123');
   console.log(`SQLite database: ${DB_FILE}`);
   console.log('Weather provider: Open-Meteo forecast + ECMWF seasonal outlook (internet required)');
@@ -720,7 +732,7 @@ server.listen(PORT, '0.0.0.0', () => {
 let closing = false;
 function shutdown() {
   if (closing) return; closing = true;
-  console.log('\nClosing PlantPulse…');
+  console.log('\nClosing Climate Saathi…');
   server.close(() => { closeDatabase(); process.exit(0); });
   setTimeout(() => { closeDatabase(); process.exit(1); }, 8000).unref();
 }
