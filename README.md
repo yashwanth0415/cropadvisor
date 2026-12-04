@@ -1,8 +1,8 @@
-# Climate Saathi — Climate Risk & Crop Action Companion
+# ClimateSaathi — Climate Risk & Crop Action Companion
 
-**Climate Saathi — Climate alerts. Crop guidance. Safer farming.**
+**ClimateSaathi — Climate alerts. Crop guidance. Safer farming.**
 
-Climate Saathi is a farmer-facing, mobile-first crop planning application with live model-based weather, official ENSO context and an AI farming help desk. A farmer can begin with **only a village, town, district or phone location**. The home dashboard then shows crops that may fit the location and current crop season. Soil type, pH and a soil-test report are optional refinements—not prerequisites.
+ClimateSaathi is a farmer-facing, mobile-first crop planning application with live model-based weather, official ENSO context and an AI farming help desk. A farmer can begin with **only a village, town, district or phone location**. The home dashboard then shows crops that may fit the location and current crop season. Soil type, pH and a soil-test report are optional refinements—not prerequisites.
 
 ## Run locally
 
@@ -46,7 +46,7 @@ Open-Meteo references:
 
 ## Main product features
 
-- Mobile-first Climate Saathi landing page with location preview; the page renders first and location data fills in asynchronously.
+- Mobile-first ClimateSaathi landing page with location preview; the page renders first and location data fills in asynchronously.
 - Search a village, town or district; optional GPS detection.
 - Home dashboard automatically shows **Suitable crops on your land** without asking for soil inputs.
 - Location-based crop shortlist and transparent planning scores; without seasonal data the ranking is explicitly provisional.
@@ -180,7 +180,7 @@ plantpulse/
 ```
 
 
-## Climate Saathi crop journeys and SMS configuration
+## ClimateSaathi crop journeys and SMS configuration
 
 Saved crops can be started as crop journeys from **My Farm**. Starting a journey records the sowing date and creates a dated checklist from sowing through harvest. Tasks are planning prompts, not a substitute for variety-specific agricultural extension guidance; fertilizer and pesticide doses must be confirmed locally.
 
