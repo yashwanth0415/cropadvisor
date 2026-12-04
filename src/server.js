@@ -628,8 +628,7 @@ async function handleApi(req, res, url, body) {
     if(!/^\d{4}-\d{2}-\d{2}$/.test(logDate)||Number.isNaN(Date.parse(logDate+'T00:00:00Z')))return sendError(res,400,'Choose a valid observation date.');
     const stage=safeText(body.growth_stage,80),condition=safeText(body.plant_condition,80),moisture=safeText(body.soil_moisture,40),notes=safeText(body.notes,1200);
     const rainfall=clampNumber(body.rainfall_mm,0,1000);
-    run(\`INSERT INTO crop_daily_logs(plan_id,log_date,growth_stage,plant_condition,soil_moisture,rainfall_mm,notes)
-      VALUES(?,?,?,?,?,?,?) ON CONFLICT(plan_id,log_date) DO UPDATE SET growth_stage=excluded.growth_stage,plant_condition=excluded.plant_condition,soil_moisture=excluded.soil_moisture,rainfall_mm=excluded.rainfall_mm,notes=excluded.notes,updated_at=CURRENT_TIMESTAMP\`,[plan.id,logDate,stage||null,condition||null,moisture||null,rainfall,notes||null]);
+    run('INSERT INTO crop_daily_logs(plan_id,log_date,growth_stage,plant_condition,soil_moisture,rainfall_mm,notes) VALUES(?,?,?,?,?,?,?) ON CONFLICT(plan_id,log_date) DO UPDATE SET growth_stage=excluded.growth_stage,plant_condition=excluded.plant_condition,soil_moisture=excluded.soil_moisture,rainfall_mm=excluded.rainfall_mm,notes=excluded.notes,updated_at=CURRENT_TIMESTAMP',[plan.id,logDate,stage||null,condition||null,moisture||null,rainfall,notes||null]);
     return sendJson(res,200,{success:true,log:get('SELECT * FROM crop_daily_logs WHERE plan_id=? AND log_date=?',[plan.id,logDate])});
   }
   match=pathname.match(/^\/api\/crop-plans\/(\d+)\/start$/);
