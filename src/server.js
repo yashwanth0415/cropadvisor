@@ -603,7 +603,7 @@ async function handleApi(req, res, url, body) {
     const plans=all("SELECT p.*,c.name AS crop_name,c.local_name,c.icon,c.duration_days FROM crop_plans p JOIN crops c ON c.id=p.crop_id WHERE p.user_id=? ORDER BY CASE p.status WHEN 'active' THEN 0 ELSE 1 END,p.created_at DESC",[user.id]);
     return sendJson(res,200,{plans:plans.map(p=>({...p,tasks:all('SELECT * FROM crop_plan_tasks WHERE plan_id=? ORDER BY due_date,id',[p.id])}))});
   }
-  match=pathname.match(/^\\/api\\/crop-plans\\/(\\d+)\\/start$/);
+  match=pathname.match(/^\/api\/crop-plans\/(\d+)\/start$/);
   if(method==='POST'&&match){
     if(!needWrite())return; const crop=cropFor(Number(match[1])); if(!crop)return sendError(res,404,'Crop not found.');
     const sowingDate=safeText(body.sowing_date,10); if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(sowingDate)||Number.isNaN(Date.parse(sowingDate+'T00:00:00Z')))return sendError(res,400,'Choose a valid sowing date.');
@@ -615,7 +615,7 @@ async function handleApi(req, res, url, body) {
     notify(user.id,'crop','low',crop.name+' farming plan started','Your dated crop checklist is ready. Open My Farm to follow each step.','/#/farm');
     return sendJson(res,201,{success:true,plan:get('SELECT * FROM crop_plans WHERE id=?',[planId]),tasks:all('SELECT * FROM crop_plan_tasks WHERE plan_id=? ORDER BY due_date,id',[planId])});
   }
-  match=pathname.match(/^\\/api\\/crop-plan-tasks\\/(\\d+)$/);
+  match=pathname.match(/^\/api\/crop-plan-tasks\/(\d+)$/);
   if(method==='PATCH'&&match){if(!needWrite())return;const task=get('SELECT t.*,p.id AS owner_plan_id FROM crop_plan_tasks t JOIN crop_plans p ON p.id=t.plan_id WHERE t.id=? AND p.user_id=?',[Number(match[1]),user.id]);if(!task)return sendError(res,404,'Crop task not found.');run('UPDATE crop_plan_tasks SET is_completed=?,completed_at=? WHERE id=?',[body.is_completed?1:0,body.is_completed?new Date().toISOString():null,task.id]);const left=Number(get('SELECT COUNT(*) AS count FROM crop_plan_tasks WHERE plan_id=? AND is_completed=0',[task.owner_plan_id]).count);if(!left)run("UPDATE crop_plans SET status='completed',completed_at=? WHERE id=?",[new Date().toISOString(),task.owner_plan_id]);else run("UPDATE crop_plans SET status='active',completed_at=NULL WHERE id=?",[task.owner_plan_id]);return sendJson(res,200,{success:true,remaining:left});}
   if (method === 'GET' && pathname === '/api/saved-crops') return sendJson(res, 200, { crops: all('SELECT c.*,s.created_at AS saved_at FROM saved_crops s JOIN crops c ON c.id=s.crop_id WHERE s.user_id=? ORDER BY s.created_at DESC', [user.id]) });
   match = pathname.match(/^\/api\/saved-crops\/(\d+)$/);
