@@ -145,7 +145,7 @@ docker run --rm -p 3000:3000 \
 
 This project is a functional product prototype, **not a certified agronomy decision system**.
 
-- The crop score is a transparent **rules-based planning score**, not a trained ML model, yield forecast, probability of success or harvest guarantee. When live weather is unavailable the interface labels the preview data and does not calculate a crop-period irrigation gap.
+- The crop score is a transparent **rules-based planning score**, not a trained ML model, yield forecast, probability of success or harvest guarantee. When live weather is unavailable, the interface marks weather inputs unavailable and does not apply weather-based adjustments or calculate a crop-period irrigation gap.
 - Crop durations, crop coefficients and water profiles are generic catalogue-level approximations. Local variety, sowing date, soil texture, effective rainfall, water source, irrigation method and farm management can materially change requirements.
 - The liters-per-acre value is a rough conversion of the modeled water-depth gap and is shown before field losses and irrigation efficiency; do not treat it as an irrigation prescription.
 - A crop whose duration is longer than the available 120-day outlook is clearly marked as only partially assessed and receives a duration penalty.
