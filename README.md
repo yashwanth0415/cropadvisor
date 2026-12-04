@@ -1,6 +1,6 @@
-# PlantPulse — Location-First Crop Advisory
+# Climate Saathi — Climate Risk & Crop Action Companion
 
-**PlantPulse — Grow smarter. Plant with confidence.**
+**Climate Saathi — Climate alerts. Crop guidance. Safer farming.**
 
 PlantPulse is a farmer-facing, mobile-first crop planning application. A farmer can begin with **only a village, town, district or phone location**. The home dashboard then shows crops that may fit the location and current crop season. Soil type, pH and a soil-test report are optional refinements—not prerequisites.
 
@@ -165,3 +165,12 @@ plantpulse/
 ├── package.json
 └── README.md
 ```
+
+
+## Climate Saathi crop journeys and SMS configuration
+
+Saved crops can be started as crop journeys from **My Farm**. Starting a journey records the sowing date and creates a dated checklist from sowing through harvest. Tasks are planning prompts, not a substitute for variety-specific agricultural extension guidance; fertilizer and pesticide doses must be confirmed locally.
+
+Farmers can optionally add an international-format mobile number (India: +91 followed by the 10-digit number) and explicitly opt in to SMS alerts in Profile. SMS delivery is disabled until a site operator configures `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_NUMBER` in the server environment. The sender must be approved for the destination and comply with applicable telecom/DLT rules. Browser push remains separate and requires VAPID keys.
+
+**Climate-risk integrity:** the ENSO panel remains a manually configured context placeholder, not a live NOAA feed or district disaster predictor. ENSO phase alone cannot predict a local drought, flood or cyclone. Operational early warnings require dated verified official climate bulletins plus location-specific weather/hazard feeds, source attribution, lead time and uncertainty. The app must not issue fabricated alerts.
