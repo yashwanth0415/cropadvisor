@@ -169,8 +169,9 @@ function scoreCrops(input = {}, weather = {}) {
   // Do not manufacture 90–120 day rainfall totals when the seasonal provider is unavailable.
   const hasSeasonalOutlook = seasonal.available === true && daily.length >= 90;
   const shortRangeTemps = forecastDaily.map((day) => (Number(day.high) + Number(day.low)) / 2).filter(Number.isFinite);
-  const hasWeatherData = weather?.available !== false && (Number.isFinite(Number(weather.current?.temp)) || shortRangeTemps.length > 0);
-  const fallbackTemperature = Number.isFinite(Number(weather.current?.temp))
+  const currentTemperatureAvailable = weather.current?.temp != null && Number.isFinite(Number(weather.current.temp));
+  const hasWeatherData = weather?.available !== false && (currentTemperatureAvailable || shortRangeTemps.length > 0);
+  const fallbackTemperature = currentTemperatureAvailable
     ? Number(weather.current.temp)
     : (shortRangeTemps.length ? shortRangeTemps.reduce((sum, value) => sum + value, 0) / shortRangeTemps.length : null);
   return all('SELECT * FROM crops').map((crop) => {
@@ -327,19 +328,22 @@ function summarizeSeasonal(daily) {
   return { periods: windows, totalRainfallMm: Math.round(total('rain')), totalEt0Mm: Math.round(total('et0')), averageTemperatureC: daily.length ? Number((total('temp') / daily.length).toFixed(1)) : null, dailyCount: daily.length };
 }
 async function getWeather(farm, forceRefresh = false) {
-  const coords = await resolveFarmCoordinates(farm);
-  const cacheKey = `${coords.latitude.toFixed(3)},${coords.longitude.toFixed(3)}`;
-  const cached = weatherCache.get(cacheKey);
-  if (!forceRefresh && cached && Date.now() - cached.savedAt < WEATHER_CACHE_MS) return cached.value;
+  let coords = null;
+  let cacheKey = '';
+  try {
+    coords = await resolveFarmCoordinates(farm);
+    cacheKey = `${coords.latitude.toFixed(3)},${coords.longitude.toFixed(3)}`;
+    const cached = weatherCache.get(cacheKey);
+    if (!forceRefresh && cached && Date.now() - cached.savedAt < WEATHER_CACHE_MS) return cached.value;
   const forecastUrl = new URL('https://api.open-meteo.com/v1/forecast');
   forecastUrl.search = new URLSearchParams({ latitude: String(coords.latitude), longitude: String(coords.longitude), current: 'temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m', daily: 'temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,weather_code', forecast_days: '16', timezone: 'Asia/Kolkata' }).toString();
   const seasonalUrl = new URL('https://seasonal-api.open-meteo.com/v1/seasonal');
   seasonalUrl.search = new URLSearchParams({ latitude: String(coords.latitude), longitude: String(coords.longitude), hourly: 'temperature_2m,relative_humidity_2m,precipitation,et0_fao_evapotranspiration', forecast_days: String(SEASONAL_DAYS), models: 'ecmwf_seasonal_ensemble_mean_seamless', timezone: 'Asia/Kolkata', cell_selection: 'land' }).toString();
-  try {
     const [forecastResult, seasonalResult] = await Promise.allSettled([fetchJson(forecastUrl.toString(), 10000), fetchJson(seasonalUrl.toString(), 16000)]);
     if (forecastResult.status !== 'fulfilled') throw forecastResult.reason;
     const data = forecastResult.value;
     const current = data.current || {};
+    if (current.temperature_2m == null || !Array.isArray(data.daily?.time) || !data.daily.time.length) throw new Error('The weather provider did not return current conditions and a daily forecast for these coordinates.');
     const currentInfo = weatherCodeInfo(current.weather_code);
     const forecastDaily = (data.daily?.time || []).map((date, i) => {
       const info = weatherCodeInfo(data.daily.weather_code?.[i]);
