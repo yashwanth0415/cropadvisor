@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
-    "check": "node --check src/server.js && node --check src/db.js && node --check public/assets/js/app.js && node --check public/sw.js",
+    "check": "node --check src/server.js && node --check src/db.js && node --check public/assets/js/app.js && node --check public/sw.js && node --check src/integrations.js",
     "vapid:generate": "web-push generate-vapid-keys"
   },
   "dependencies": {
