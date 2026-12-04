@@ -632,7 +632,7 @@ async function handleApi(req, res, url, body) {
       const [weather, climate] = await Promise.all([getWeather(farm), climateData()]);
       const plans = all("SELECT p.id,p.sowing_date,c.name AS crop_name FROM crop_plans p JOIN crops c ON c.id=p.crop_id WHERE p.user_id=? AND p.status='active' ORDER BY p.created_at DESC LIMIT 5", [user.id])
         .map(plan => ({ ...plan, tasks: all('SELECT title,due_date,stage,is_completed FROM crop_plan_tasks WHERE plan_id=? ORDER BY due_date LIMIT 30', [plan.id]) }));
-      const result = await generateFarmerAnswer({ message, history: body.history, farmer: { ...farm, name: user.name }, weather, enso: climate, cropPlans: plans, language: user.language || 'en' });
+      const result = await generateFarmerAnswer({ message, history: body.history, farmer: farm, weather, enso: climate, cropPlans: plans, language: user.language || 'en' });
       return sendJson(res, 200, { success: true, reply: result.reply, model: result.model, generatedAt: new Date().toISOString() });
     } catch (error) {
       const status = error.code === 'AI_NOT_CONFIGURED' ? 503 : error.code === 'AI_PROVIDER_ERROR' ? 502 : 500;
