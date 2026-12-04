@@ -411,8 +411,16 @@ async function getWeather(farm, forceRefresh = false) {
   const cached = weatherCache.get(locationKey);
   const now = Date.now();
   if (!forceRefresh && cached && now - cached.savedAt < WEATHER_CACHE_MS) return cached.value;
-  if ((weatherRateLimitedUntil.get(locationKey) || 0) > now && cached) {
-    return { ...cached.value, isStale: true, advisory: cached.value.advisory + ' Showing the last successful forecast because the weather provider is temporarily rate-limiting requests.' };
+  if ((weatherRateLimitedUntil.get(locationKey) || 0) > now) {
+    if (cached) return { ...cached.value, isStale: true, advisory: cached.value.advisory + ' Showing the last successful forecast because the weather provider is temporarily rate-limiting requests.' };
+    return {
+      available: false, location: farm?.village || farm?.district || 'Selected farm', coordinates: null,
+      source: 'Live weather unavailable', model: null, modelTime: null, retrievedAt: new Date().toISOString(), isDemo: false,
+      current: { temp: null, feels: null, condition: 'Unavailable', description: 'Live forecast unavailable', humidity: null, rain: null, wind: null, icon: '—' },
+      forecasts: [], forecastDaily: [],
+      seasonal: { available: false, horizonDays: 0, daily: [], periods: [], source: 'Unavailable', confidence: 'Unavailable', confidenceNote: 'No seasonal model data was retrieved. Do not infer rainfall or irrigation requirements from missing data.', summary: 'Seasonal forecast unavailable.' },
+      advisory: 'The weather provider is temporarily rate-limiting requests. Please wait a few minutes before refreshing.', error: 'Weather provider rate limit (HTTP 429).'
+    };
   }
   if (weatherInFlight.has(locationKey)) return weatherInFlight.get(locationKey);
   const request = (async () => {
