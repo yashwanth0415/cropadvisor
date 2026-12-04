@@ -20,7 +20,7 @@
   Object.assign(LANG.kn, { suitableLand:'ನಿಮ್ಮ ಜಮೀನಿಗೆ ಸೂಕ್ತ ಬೆಳೆಗಳು', suitableLandSub:'ನಿಮ್ಮ ಸ್ಥಳ, ಹವಾಮಾನ ಮತ್ತು ಬೆಳೆಯ ಅವಧಿಯನ್ನು ಆಧರಿಸಿ ClimateSaathi ಬೆಳೆಗಳನ್ನು ಸೂಚಿಸುತ್ತದೆ. ಆರಂಭಕ್ಕೆ ಮಣ್ಣಿನ ವರದಿ ಅಗತ್ಯವಿಲ್ಲ.', irrigationGuidance:'ನೀರಾವರಿ ಮಾರ್ಗದರ್ಶನ', irrigationGuidanceSub:'ಹೆಚ್ಚುವರಿ ನೀರಿನ ಅಂದಾಜು ಮತ್ತು ಗಮನಿಸಬೇಕಾದ ಬೆಳೆಯ ಹಂತಗಳನ್ನು ನೋಡಿ.', cropCycleOutlook:'90–120 ದಿನಗಳ ಬೆಳೆ ಅವಧಿಯ ಅಂದಾಜು', cropCycleSub:'ಋತುಮಾನದ ಮಾದರಿ ಅಂದಾಜನ್ನು ಅವಧಿಗಳಾಗಿ ತೋರಿಸಲಾಗುತ್ತದೆ; ಇದು ಪ್ರತಿದಿನದ ಖಚಿತ ಮುನ್ಸೂಚನೆ ಅಲ್ಲ.', listenAdvice:'ಕೇಳಿ', searchLocation:'ನಿಮ್ಮ ಗ್ರಾಮ ಅಥವಾ ಜಿಲ್ಲೆಯನ್ನು ಹುಡುಕಿ', useMyLocation:'ನನ್ನ ಸ್ಥಳ ಬಳಸಿ', previewCrops:'ಈ ಸ್ಥಳಕ್ಕೆ ಬೆಳೆಗಳನ್ನು ನೋಡಿ', optionalSoil:'ಮಣ್ಣಿನ ವರದಿ (ಐಚ್ಛಿಕ)', noSoilNeeded:'ಪ್ರಾರಂಭಿಸಲು ಮಣ್ಣಿನ ವರದಿ ಅಗತ್ಯವಿಲ್ಲ.' });
   Object.assign(LANG.mr, { suitableLand:'तुमच्या जमिनीसाठी योग्य पिके', suitableLandSub:'तुमचे ठिकाण, सध्याचे हवामान आणि पीक कालावधी पाहून ClimateSaathi सूचना देते. सुरुवातीला मातीचा अहवाल आवश्यक नाही.', irrigationGuidance:'सिंचन मार्गदर्शन', irrigationGuidanceSub:'अतिरिक्त पाण्याचा अंदाज आणि लक्ष द्यावयाच्या पीक अवस्था पाहा.', cropCycleOutlook:'90–120 दिवसांचा पीक कालावधी अंदाज', cropCycleSub:'हंगामी मॉडेलचा अंदाज कालावधीनुसार दाखवला जातो; तो दररोजचा खात्रीशीर अंदाज नाही.', listenAdvice:'ऐका', searchLocation:'तुमचे गाव किंवा जिल्हा शोधा', useMyLocation:'माझे स्थान वापरा', previewCrops:'या ठिकाणासाठी पिके पाहा', optionalSoil:'मातीचा अहवाल (ऐच्छिक)', noSoilNeeded:'सुरुवात करण्यासाठी मातीचा अहवाल आवश्यक नाही.' });
 
-  const state = { user: null, farm: null, csrf: null, language: 'en', unread: 0, compareIds: [], currentPath: '/dashboard', cachedRecommendations: [], landingLocation: null, demoAvailable: false, chatMessages: [], chatSending: false };
+  const state = { user: null, farm: null, csrf: null, language: 'en', unread: 0, compareIds: [], currentPath: '/dashboard', cachedRecommendations: [], landingLocation: null, demoAvailable: false, aiEnabled: false, landingChatMessages: [], chatMessages: [], chatSending: false };
   const navItems = [
     { path: '/dashboard', key: 'home', icon: '⌂' }, { path: '/advisor', key: 'advisor', icon: '✳' },
     { path: '/weather', key: 'weather', icon: '☼' }, { path: '/chat', key: 'chat', icon: '✦' }, { path: '/farm', key: 'farm', icon: '♧' },
@@ -248,6 +248,7 @@
       <section class="pp-landing-section" id="landing-benefits"><div class="pp-landing-section-heading"><span class="pp-eyebrow">A CLEARER WAY TO PLAN</span><h2>Suitable crops on your land.<br><em>Without a complicated form.</em></h2><p>ClimateSaathi begins with your village or district. Soil reports are optional—not a barrier to useful first guidance.</p></div><div class="pp-landing-feature-grid"><article><span>⌖</span><h3>1. Choose your location</h3><p>Search for your village, district or use your phone's location. That's enough to begin.</p></article><article><span>☀</span><h3>2. Read the weather</h3><p>See today's conditions, short-range rain forecast and longer seasonal model signals.</p></article><article><span>🌾</span><h3>3. Compare suitable crops</h3><p>Review a planning score, crop duration, water need, climate risk and stage-wise guidance.</p></article><article><span>💧</span><h3>4. Plan irrigation</h3><p>Understand likely supplemental water demand and the growth stages that need attention.</p></article></div></section>
       <section class="pp-landing-outlook" id="landing-outlook"><div class="pp-outlook-image"><img src="https://images.unsplash.com/photo-1464226184884-fa280b87c399?auto=format&fit=crop&w=1200&q=86" alt="Farmer tending green crops" loading="lazy" onerror="this.onerror=null;this.src='/assets/images/farm-landscape.svg'"></div><div class="pp-outlook-copy"><span class="pp-eyebrow">LOOK BEYOND TODAY</span><h2>Plan for the crop cycle,<br><em>not just this afternoon.</em></h2><p>Many crops need 90–120 days or more. ClimateSaathi compares seasonal temperature, rainfall and atmospheric water demand across the crop's assessed growing period.</p><div class="pp-outlook-points"><span>✓ 16-day weather forecast</span><span>✓ Up to 120-day seasonal outlook view</span><span>✓ Increasing uncertainty shown clearly</span><span>✓ Irrigation guidance by growth stage</span></div><a class="btn btn-primary" href="#/register">Create my crop plan →</a><small>Long-range outlooks are model guidance, not guaranteed daily weather.</small></div></section>
       <section class="pp-landing-live" id="landing-how"><div><span class="pp-eyebrow" id="landing-section-location">${esc(startLabel.toUpperCase())}</span><h2>What could grow well<br>around your location?</h2><p>Preview the kind of crop comparison ClimateSaathi prepares. Sign in to save crops and build your farm calendar.</p><a class="btn btn-primary" href="#/register">Get my crop recommendations →</a></div><div class="pp-landing-crops" id="landing-crop-preview"><article class="pp-landing-crop pp-crop-loading"><div class="pp-landing-crop-image">🌱</div><div><small>LOCATION PREVIEW</small><strong>Checking suitable crops…</strong><span>Reading weather and crop season</span></div></article></div></section>
+      <section class="pp-landing-chat pp-panel"><div><span class="pp-eyebrow">MEET YOUR FARMING COMPANION</span><h2>Questions about ClimateSaathi?</h2><p>Ask about crop planning, daily tracking, weather forecasts, ENSO insights or how to use the platform. The assistant replies in your selected language.</p><label class="cs-language-picker">Language <select data-language-quick aria-label="Choose assistant language"><option value="en" ${state.language==='en'?'selected':''}>English</option><option value="te" ${state.language==='te'?'selected':''}>తెలుగు</option><option value="hi" ${state.language==='hi'?'selected':''}>हिंदी</option><option value="ta" ${state.language==='ta'?'selected':''}>தமிழ்</option><option value="kn" ${state.language==='kn'?'selected':''}>ಕನ್ನಡ</option><option value="mr" ${state.language==='mr'?'selected':''}>मराठी</option></select></label></div><div class="cs-public-chat-thread" id="landing-chat-thread">${state.landingChatMessages.map(item=>'<p class="cs-public-chat-line '+(item.role==='user'?'is-user':'')+'"><strong>'+(item.role==='user'?'You':'ClimateSaathi')+':</strong> '+esc(item.text)+'</p>').join('') || '<p class="pp-muted">Try asking: “How does ClimateSaathi help me plan a crop cycle?”</p>'}</div><form id="landing-chat-form" class="cs-public-chat-form"><label class="sr-only" for="landing-chat-message">Ask ClimateSaathi</label><input id="landing-chat-message" name="message" maxlength="1200" placeholder="Ask how ClimateSaathi works…" required ${state.aiEnabled?'':'disabled'}><button class="btn btn-primary" type="submit" ${state.aiEnabled?'':'disabled'}>Ask AI →</button></form>${state.aiEnabled?'':'<small class="pp-data-note">AI responses are waiting for the server-side GEMINI_API_KEY configuration. You can still explore the platform without it.</small>'}</section>
       <footer class="pp-landing-footer"><a class="pp-landing-brand" href="#/welcome"><span class="brand-mark">C<span>S</span></span><span><strong>ClimateSaathi</strong><small>GROW WITH CONFIDENCE</small></span></a><span>Grow smarter. Plant with confidence.</span><a href="#/login">Farmer sign in</a></footer>
     </div>`;
   }
@@ -482,7 +483,7 @@
     } catch (error) {
       if (myRenderId !== state.renderId) return;
       if (error.message) toast(error.message, 'error');
-      shell(`${intro('WE HIT A SMALL BUMP', 'This page could not be loaded.', 'Please check your connection and try again.')}<div class="pp-panel">${emptyState('🌱', 'Let’s try once more', 'Your saved information has not been removed.', '<button class="btn btn-primary" data-action="retry-page">Try again</button>')}</div>`, 'ClimateSaathi', active);
+      shell(`${intro('PAGE ERROR', 'We could not load this view.', esc(error.message || 'Please check your connection and try again.'))}<div class="pp-panel">${emptyState('🌱', 'Your saved information is safe', 'Retry the page. If the problem continues, share the error shown above.', '<button class="btn btn-primary" data-action="retry-page">Try again</button>')}</div>`, 'ClimateSaathi', active);
     }
   }
 
@@ -503,7 +504,15 @@
     const previousText = submitButton?.innerHTML;
     if (submitButton) { submitButton.disabled = true; submitButton.textContent = 'Please wait…'; }
     try {
-      if (form.id === 'landing-location-form') {
+      if (form.id === 'landing-chat-form') {
+        const message = String(new FormData(form).get('message') || '').trim();
+        if (message.length < 2) throw new Error('Type your question first.');
+        const history = state.landingChatMessages.slice(-4).map(item => ({ role: item.role === 'assistant' ? 'model' : 'user', text: item.text }));
+        state.landingChatMessages.push({ role: 'user', text: message });
+        try { const result = await api('/api/public/chat', { method: 'POST', body: { message, language: state.language, history } }); state.landingChatMessages.push({ role: 'assistant', text: result.reply }); }
+        catch (error) { state.landingChatMessages.push({ role: 'assistant', text: error.message || 'I could not answer just now.' }); }
+        renderRoute();
+      } else if (form.id === 'landing-location-form') {
         const query = String(new FormData(form).get('location') || '').trim();
         if (query.length < 2) throw new Error('Enter your village or district first.');
         if (!state.landingLocation || !state.landingLocation.label.toLowerCase().includes(query.toLowerCase())) {
@@ -658,6 +667,13 @@
     if (actionButton && actionButton.dataset.action !== 'calendar-toggle') doAction(actionButton.dataset.action, actionButton);
   });
   document.addEventListener('change', (event) => {
+    const quickLanguage = event.target.closest('[data-language-quick]');
+    if (quickLanguage) {
+      state.language = ['en','te','hi','ta','kn','mr'].includes(quickLanguage.value) ? quickLanguage.value : 'en';
+      try { localStorage.setItem('plantpulse-language', state.language); } catch (_) {}
+      renderRoute();
+      return;
+    }
     const languagePicker = event.target.closest('[data-language-setting]');
     if (languagePicker && state.user) {
       const nextLanguage = ['en','te','hi','ta','kn','mr'].includes(languagePicker.value) ? languagePicker.value : 'en';
@@ -721,7 +737,7 @@
       const pending = localStorage.getItem('plantpulse-pending-location'); if (pending) { const parsed = JSON.parse(pending); if (Number.isFinite(Number(parsed.latitude)) && Number.isFinite(Number(parsed.longitude))) state.landingLocation = parsed; }
     } catch (_) {}
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
-    try { const config = await api('/api/public/config'); state.demoAvailable = Boolean(config.demoAvailable); } catch (_) { state.demoAvailable = false; }
+    try { const config = await api('/api/public/config'); state.demoAvailable = Boolean(config.demoAvailable); state.aiEnabled = Boolean(config.aiEnabled); } catch (_) { state.demoAvailable = false; state.aiEnabled = false; }
     try {
       const session = await api('/api/session');
       if (session.authenticated) {
