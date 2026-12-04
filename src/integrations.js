@@ -126,10 +126,11 @@ function generateFarmerAnswer({ message, language = 'en' }) {
     water: /water|irrigat|drip|sprinkler|నీరు|నీటిపారుదల|సేద్యం|सिंचाई|पानी|நீர்|பாசனம்|ನೀರು|ನೀರಾವರಿ|पाणी|सिंचन/,
     pest: /pest|insect|disease|yellow leaves|spots|fungus|worm|పురుగు|తెగులు|ఆకు పసుపు|कीट|रोग|पीले पत्ते|பூச்சி|நோய்|ಹುಳು|ರೋಗ|कीड|रोग/,
     seed: /seed|variety|spacing|seed treatment|విత్తనం|విత్తనాలు|రకం|बीज|किस्म|விதை|வகை|ಬೀಜ|ತಳಿ|बियाणे|जात/,
-    fertilizer: /fertiliz|manure|nutrient|urea|dap|npk|ఎరువు|పోషక|खाद|उर्वरक|உரம்|சத்து|ಗೊಬ್ಬರ|ಪೋಷಕ|खत|बियाणे खत/,
+    fertilizer: /fertiliz|manure|nutrient|urea|dap|npk|ఎరువు|పోషక|खाद|उर्वरक|உரமிட|உரம்|சத்து|ಗೊಬ್ಬರ|ಪೋಷಕ|खत|बियाणे खत/,
     app: /climatesaathi|app|website|track|log|dashboard|calendar|క్లైమేట్|యాప్|ऐप|தளம்|பயன்பாடு|ಅಪ್ಲಿಕೇಶನ್|ॲप/
   };
-  let topic = Object.keys(patterns).find(key => patterns[key].test(q));
+  const priority = ['pest','water','fertilizer','soil','seed','app','crop'];
+  const topic = priority.find(key => patterns[key].test(q));
   const lang = ['en','te','hi','ta','kn','mr'].includes(language) ? language : 'en';
   const replies = {
     en: {
