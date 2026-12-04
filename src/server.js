@@ -341,99 +341,34 @@ function summarizeSeasonal(daily) {
   const temp = meanAvailable(daily, 'temp');
   return { periods: windows, totalRainfallMm: rain == null ? null : Math.round(rain), totalEt0Mm: et0 == null ? null : Math.round(et0), averageTemperatureC: temp == null ? null : Number(temp.toFixed(1)), dailyCount: daily.length, rainfallDataDays: daily.filter(row => row.rain != null).length, temperatureDataDays: daily.filter(row => row.temp != null).length, et0DataDays: daily.filter(row => row.et0 != null).length };
 }
-async function fetchWeatherData(farm, forceRefresh = false) {
-  let coords = null;
-  let cacheKey = '';
-  try {
-    coords = await resolveFarmCoordinates(farm);
-    cacheKey = `${coords.latitude.toFixed(3)},${coords.longitude.toFixed(3)}`;
-    const cached = weatherCache.get(cacheKey);
-    if (!forceRefresh && cached && Date.now() - cached.savedAt < WEATHER_CACHE_MS) return cached.value;
-  const forecastUrl = new URL('https://api.open-meteo.com/v1/forecast');
-  forecastUrl.search = new URLSearchParams({ latitude: String(coords.latitude), longitude: String(coords.longitude), current: 'temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m', daily: 'temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,weather_code', forecast_days: '16', timezone: 'Asia/Kolkata' }).toString();
-  const seasonalUrl = new URL('https://seasonal-api.open-meteo.com/v1/seasonal');
-  seasonalUrl.search = new URLSearchParams({ latitude: String(coords.latitude), longitude: String(coords.longitude), hourly: 'temperature_2m,relative_humidity_2m,precipitation,et0_fao_evapotranspiration', forecast_days: String(SEASONAL_DAYS), models: 'ecmwf_seasonal_ensemble_mean_seamless', timezone: 'Asia/Kolkata', cell_selection: 'land' }).toString();
-    const [forecastResult, seasonalResult] = await Promise.allSettled([fetchJson(forecastUrl.toString(), 10000), fetchJson(seasonalUrl.toString(), 16000)]);
-    if (forecastResult.status !== 'fulfilled') throw forecastResult.reason;
-    const data = forecastResult.value;
-    const current = data.current || {};
-    if (current.temperature_2m == null || !Array.isArray(data.daily?.time) || !data.daily.time.length) throw new Error('The weather provider did not return current conditions and a daily forecast for these coordinates.');
-    const currentInfo = weatherCodeInfo(current.weather_code);
-    const forecastDaily = (data.daily?.time || []).map((date, i) => {
-      const info = weatherCodeInfo(data.daily.weather_code?.[i]);
-      return { date, day: i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : new Date(`${date}T12:00:00`).toLocaleDateString('en-IN', { weekday: 'short' }), icon: info.icon, condition: info.condition, high: data.daily.temperature_2m_max?.[i], low: data.daily.temperature_2m_min?.[i], rain: data.daily.precipitation_probability_max?.[i] ?? null, rainfallMm: data.daily.precipitation_sum?.[i] ?? null };
-    });
-    let seasonal = { available: false, horizonDays: 0, daily: [], periods: [], source: 'Open-Meteo seasonal forecast unavailable', confidence: 'Unavailable', summary: 'A 120-day seasonal model outlook could not be loaded. The crop ranking uses current weather and location-based crop information only.' };
-    if (seasonalResult.status === 'fulfilled') {
-      // The Seasonal API exposes these fields at 6-hourly resolution. Aggregate them
-      // locally into India-local calendar days; unsupported daily aggregations would
-      // make the provider reject the entire request.
-      const raw = seasonalResult.value;
-      const times = raw.hourly?.time || [];
-      const buckets = new Map();
-      for (let i = 0; i < times.length; i += 1) {
-        const date = String(times[i]).slice(0, 10);
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
-        const bucket = buckets.get(date) || { date, tempSum: 0, humiditySum: 0, rain: 0, et0: 0, tempCount: 0, humidityCount: 0, rainCount: 0, et0Count: 0 };
-        const valueAt = (series) => series?.[i] == null ? NaN : Number(series[i]);
-        const temp = valueAt(raw.hourly.temperature_2m);
-        const humidity = valueAt(raw.hourly.relative_humidity_2m);
-        const rain = valueAt(raw.hourly.precipitation);
-        const et0 = valueAt(raw.hourly.et0_fao_evapotranspiration);
-        if (Number.isFinite(temp)) { bucket.tempSum += temp; bucket.tempCount += 1; }
-        if (Number.isFinite(humidity)) { bucket.humiditySum += humidity; bucket.humidityCount += 1; }
-        if (Number.isFinite(rain)) { bucket.rain += rain; bucket.rainCount += 1; }
-        if (Number.isFinite(et0)) { bucket.et0 += et0; bucket.et0Count += 1; }
-        buckets.set(date, bucket);
-      }
-      const daily = [...buckets.values()].sort((a, b) => a.date.localeCompare(b.date)).map((day) => ({
-        date: day.date,
-        temp: day.tempCount ? day.tempSum / day.tempCount : null,
-        rain: day.rainCount ? day.rain : null,
-        humidity: day.humidityCount ? day.humiditySum / day.humidityCount : null,
-        et0: day.et0Count ? day.et0 : null
-      }));
-      const totals = summarizeSeasonal(daily);
-      seasonal = { available: daily.filter(day => day.temp != null && day.rain != null && day.et0 != null).length >= 90, horizonDays: daily.length, daily, ...totals, source: 'Open-Meteo Seasonal Forecast · ECMWF ensemble mean', model: 'ECMWF Seasonal Seamless (EC46 + SEAS5)', confidence: daily.length >= 90 ? 'Ensemble outlook — uncertainty rises with lead time' : 'Partial seasonal outlook', confidenceNote: 'Model guidance represents regional patterns at about 36 km resolution, not a farm-level guarantee. The first 46 days use sub-seasonal guidance; later periods rely on seasonal model output.', summary: `The ensemble outlook covers ${daily.length} days. It indicates broad temperature and rainfall patterns for planning, not exact daily rain events.` };
-    }
-    const result = { available: true, location: farm?.village || farm?.district || coords.name || DEFAULT_LOCATION.district, coordinates: coords, source: 'Open-Meteo Best Match forecast model', model: 'Open-Meteo Best Match', modelTime: current.time || null, retrievedAt: new Date().toISOString(), isDemo: false, current: { temp: current.temperature_2m == null ? null : Math.round(Number(current.temperature_2m)), feels: current.apparent_temperature == null ? (current.temperature_2m == null ? null : Math.round(Number(current.temperature_2m))) : Math.round(Number(current.apparent_temperature)), condition: currentInfo.condition, description: currentInfo.condition, humidity: current.relative_humidity_2m == null ? null : Math.round(Number(current.relative_humidity_2m)), rain: current.precipitation == null ? null : Number(current.precipitation), wind: current.wind_speed_10m == null ? null : Math.round(Number(current.wind_speed_10m)), icon: currentInfo.icon }, forecasts: forecastDaily.slice(0,5), forecastDaily, seasonal, advisory: 'Current conditions are model-estimated for the selected coordinates, not a direct farm weather-station observation. The next 16 days support short-range planning; the 90–120 day ECMWF seasonal ensemble is broad guidance with increasing uncertainty.' };
-    weatherCache.set(cacheKey, { savedAt: Date.now(), value: result });
-    return result;
-  } catch (error) {
-    return { available: false, location: farm?.village || farm?.district || 'Selected farm', coordinates: coords, source: 'Live weather unavailable', model: null, modelTime: null, retrievedAt: new Date().toISOString(), isDemo: false, current: { temp: null, feels: null, condition: 'Unavailable', description: 'Live forecast unavailable', humidity: null, rain: null, wind: null, icon: '—' }, forecasts: [], forecastDaily: [], seasonal: { available: false, horizonDays: 0, daily: [], periods: [], source: 'Unavailable', confidence: 'Unavailable', confidenceNote: 'No seasonal model data was retrieved. Do not infer rainfall or irrigation requirements from missing data.', summary: 'Seasonal forecast unavailable.' }, advisory: 'Live weather could not be retrieved for the selected coordinates. No sample weather values are shown. Check the farm pin and internet connection, then refresh.', error: safeText(error.message, 180) };
-  }
-}
-// Share concurrent requests and keep the last verified forecast visible during temporary provider outages.
-async function getWeather(farm, forceRefresh = false) {
-  const locationKey = farm?.latitude != null && farm?.longitude != null
-    ? `${Number(farm.latitude).toFixed(3)},${Number(farm.longitude).toFixed(3)}`
-    : `${safeText(farm?.village || farm?.district || DEFAULT_LOCATION.village, 80).toLowerCase()},${safeText(farm?.state || DEFAULT_LOCATION.state, 80).toLowerCase()}`;
-  const cached = weatherCache.get(locationKey);
-  const now = Date.now();
-  if (!forceRefresh && cached && now - cached.savedAt < WEATHER_CACHE_MS) return cached.value;
-  if ((weatherRateLimitedUntil.get(locationKey) || 0) > now) {
-    if (cached) return { ...cached.value, isStale: true, advisory: cached.value.advisory + ' Showing the last successful forecast because the weather provider is temporarily rate-limiting requests.' };
-    return {
-      available: false, location: farm?.village || farm?.district || 'Selected farm', coordinates: null,
-      source: 'Live weather unavailable', model: null, modelTime: null, retrievedAt: new Date().toISOString(), isDemo: false,
-      current: { temp: null, feels: null, condition: 'Unavailable', description: 'Live forecast unavailable', humidity: null, rain: null, wind: null, icon: '—' },
-      forecasts: [], forecastDaily: [],
-      seasonal: { available: false, horizonDays: 0, daily: [], periods: [], source: 'Unavailable', confidence: 'Unavailable', confidenceNote: 'No seasonal model data was retrieved. Do not infer rainfall or irrigation requirements from missing data.', summary: 'Seasonal forecast unavailable.' },
-      advisory: 'The weather provider is temporarily rate-limiting requests. Please wait a few minutes before refreshing.', error: 'Weather provider rate limit (HTTP 429).'
-    };
-  }
-  if (weatherInFlight.has(locationKey)) return weatherInFlight.get(locationKey);
-  const request = (async () => {
-    const result = await fetchWeatherData(farm, forceRefresh);
-    if (!result.available && /HTTP 429|Too Many Requests/i.test(String(result.error || ''))) {
-      weatherRateLimitedUntil.set(locationKey, Date.now() + WEATHER_RATE_LIMIT_COOLDOWN_MS);
-      if (cached) return { ...cached.value, isStale: true, advisory: cached.value.advisory + ' Showing the last successful forecast because the weather provider is temporarily rate-limiting requests.', providerWarning: 'Weather provider rate limit; last successful data shown.' };
-    }
-    return result;
-  })();
-  weatherInFlight.set(locationKey, request);
-  try { return await request; }
-  finally { if (weatherInFlight.get(locationKey) === request) weatherInFlight.delete(locationKey); }
+function getWeather(farm) {
+  // Fixed demonstration values only. No weather or geocoding provider is contacted.
+  const today = new Date();
+  const dayOffsets = [0, 1, 2, 3, 4];
+  const samples = [
+    { high: 32, low: 23, rain: 10, rainfallMm: 0, icon: '🌤️', condition: 'Partly cloudy' },
+    { high: 33, low: 24, rain: 15, rainfallMm: 0, icon: '☀️', condition: 'Mostly sunny' },
+    { high: 31, low: 23, rain: 25, rainfallMm: 0.4, icon: '🌦️', condition: 'Light showers possible' },
+    { high: 30, low: 22, rain: 35, rainfallMm: 1.2, icon: '🌦️', condition: 'Cloudy' },
+    { high: 32, low: 23, rain: 10, rainfallMm: 0, icon: '☀️', condition: 'Mostly sunny' }
+  ];
+  const forecastDaily = samples.map((sample, index) => {
+    const date = new Date(today);
+    date.setDate(today.getDate() + dayOffsets[index]);
+    const dateText = date.toISOString().slice(0, 10);
+    return { date: dateText, day: index === 0 ? 'Today' : index === 1 ? 'Tomorrow' : date.toLocaleDateString('en-IN', { weekday: 'short' }), ...sample };
+  });
+  const current = { temp: 31, feels: 33, condition: 'Partly cloudy', description: 'Illustrative sample conditions', humidity: 58, rain: 0, wind: 12, icon: '🌤️' };
+  const seasonal = { available: false, horizonDays: 0, daily: [], periods: [], source: 'Not connected', confidence: 'Not available', confidenceNote: 'No seasonal forecast is connected. These demonstration values must not be used for farm decisions.', summary: 'Seasonal outlook is disabled in this demo.' };
+  return {
+    available: true, isDemo: true, isStale: false,
+    location: farm?.village || farm?.district || DEFAULT_LOCATION.district,
+    coordinates: farm?.latitude != null && farm?.longitude != null ? { latitude: Number(farm.latitude), longitude: Number(farm.longitude) } : { latitude: DEFAULT_LOCATION.latitude, longitude: DEFAULT_LOCATION.longitude },
+    source: 'ClimateSaathi fixed demo dataset — not live weather',
+    model: 'Static demonstration data', modelTime: null, retrievedAt: null,
+    current, forecasts: forecastDaily, forecastDaily, seasonal,
+    advisory: 'These are fixed illustrative sample values for interface preview only. They are not current observations or forecasts. Do not use them to decide sowing, irrigation, spraying or other farm operations.'
+  };
 }
 async function geocodeLocationName(query) {
   const q = safeText(query, 120);
@@ -519,11 +454,11 @@ async function handleApi(req, res, url, body) {
       const answer = await generateFarmerAnswer({ message, history, language });
       return sendJson(res, 200, { success: true, reply: answer.reply, model: answer.model });
     } catch (error) {
-      const status = error.code === 'AI_NOT_CONFIGURED' ? 503 : error.code === 'AI_PROVIDER_ERROR' ? 502 : 500;
+      const status = 500;
       return sendError(res, status, safeText(error.message, 260) || 'The assistant could not answer just now.');
     }
   }
-  if (method === 'GET' && pathname === '/api/public/config') return sendJson(res, 200, { demoAvailable: process.env.NODE_ENV !== 'production' || process.env.SEED_DEMO === 'true', aiEnabled: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) });
+  if (method === 'GET' && pathname === '/api/public/config') return sendJson(res, 200, { demoAvailable: process.env.NODE_ENV !== 'production' || process.env.SEED_DEMO === 'true', aiEnabled: true });
   if (method === 'GET' && pathname === '/api/session') return sendJson(res, 200, user ? { authenticated: true, user, farm: farmFor(user.id), csrf: session.csrf } : { authenticated: false });
   if (method === 'GET' && pathname === '/api/public/overview') {
     const latitude = clampNumber(url.searchParams.get('latitude'), -90, 90);
@@ -715,7 +650,7 @@ async function handleApi(req, res, url, body) {
   if (method === 'DELETE' && match) { if (!needWrite()) return; run('DELETE FROM saved_crops WHERE user_id=? AND crop_id=?', [user.id, Number(match[1])]); return sendJson(res, 200, { success: true, saved: false }); }
   if (method === 'GET' && pathname === '/api/weather') return sendJson(res, 200, await getWeather(farmFor(user.id), url.searchParams.get('refresh') === '1'));
   if (method === 'GET' && pathname === '/api/climate') return sendJson(res, 200, await climateData(url.searchParams.get('refresh') === '1'));
-  if (method === 'GET' && pathname === '/api/chat/status') return sendJson(res, 200, { enabled: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY), model: process.env.GEMINI_MODEL || 'gemini-3.8-flash' });
+  if (method === 'GET' && pathname === '/api/chat/status') return sendJson(res, 200, { enabled: true, model: 'ClimateSaathi offline agriculture guide' });
   if (method === 'POST' && pathname === '/api/chat') {
     if (!needWrite()) return;
     const message = safeText(body.message, 2000);
@@ -727,7 +662,8 @@ async function handleApi(req, res, url, body) {
     attempt.count += 1; chatAttempts.set(user.id, attempt);
     try {
       const farm = farmFor(user.id);
-      const [weather, climate] = await Promise.all([getWeather(farm), climateData()]);
+      const weather = getWeather(farm);
+      const climate = { available: false };
       const plans = all("SELECT p.id,p.sowing_date,c.name AS crop_name FROM crop_plans p JOIN crops c ON c.id=p.crop_id WHERE p.user_id=? AND p.status='active' ORDER BY p.created_at DESC LIMIT 5", [user.id])
         .map(plan => ({
           ...plan,
@@ -737,7 +673,7 @@ async function handleApi(req, res, url, body) {
       const result = await generateFarmerAnswer({ message, history: body.history, farmer: farm, weather, enso: climate, cropPlans: plans, language: user.language || 'en' });
       return sendJson(res, 200, { success: true, reply: result.reply, model: result.model, generatedAt: new Date().toISOString() });
     } catch (error) {
-      const status = error.code === 'AI_NOT_CONFIGURED' ? 503 : error.code === 'AI_PROVIDER_ERROR' ? 502 : 500;
+      const status = 500;
       return sendError(res, status, safeText(error.message, 300) || 'The farmer assistant could not answer. Please try again.');
     }
   }
