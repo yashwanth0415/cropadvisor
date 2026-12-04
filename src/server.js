@@ -282,14 +282,6 @@ function saveRecommendations(userId, farmId, input, weather = {}) {
   });
   return recommendationRows(userId);
 }
-function demoWeather(farm) {
-  const base = new Date();
-  const forecasts = Array.from({ length: 5 }, (_, i) => {
-    const date = new Date(base.getTime() + i * 86400000).toISOString().slice(0, 10);
-    return { day: i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : new Date(`${date}T12:00:00`).toLocaleDateString('en-IN', { weekday: 'long' }), date, icon: ['⛅', '🌤️', '☀️', '⛅', '🌦️'][i], condition: ['Partly cloudy', 'Mostly sunny', 'Sunny', 'Cloud intervals', 'Light showers'][i], high: [29, 30, 31, 29, 28][i], low: [19, 20, 21, 20, 19][i], rain: [10, 5, 0, 15, 35][i] };
-  });
-  return { location: farm?.district || DEFAULT_LOCATION.district, source: 'Sample weather (live feed unavailable)', isDemo: true, current: { temp: 27, feels: 28, condition: 'Partly cloudy', description: 'Sample local conditions', humidity: 62, rain: 0, wind: 9, icon: '⛅' }, forecasts, forecastDaily: [], seasonal: { available: false, horizonDays: 0, daily: [], periods: [], source: 'No live seasonal feed', confidence: 'Unavailable', summary: 'Long-range seasonal outlook is temporarily unavailable. Crop ranking will use the location, crop season and conservative water screening.' }, advisory: 'Live weather data could not be reached. The displayed current conditions are sample values, not live observations.' };
-}
 function weatherCodeInfo(code) {
   const n = Number(code);
   if (n === 0) return { condition: 'Clear sky', icon: '☀️' };
@@ -303,7 +295,7 @@ function weatherCodeInfo(code) {
   return { condition: 'Variable conditions', icon: '🌤️' };
 }
 async function fetchJson(url, timeout = 10000) {
-  const response = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': 'PlantPulse/2.0' }, signal: AbortSignal.timeout(timeout) });
+  const response = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': 'ClimateSaathi/2.1' }, signal: AbortSignal.timeout(timeout) });
   if (!response.ok) throw new Error(`Weather provider returned HTTP ${response.status}`);
   return response.json();
 }
