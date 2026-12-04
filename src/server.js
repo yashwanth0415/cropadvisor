@@ -310,14 +310,26 @@ async function resolveFarmCoordinates(farm) {
   throw new Error('Could not locate the saved farm coordinates. Choose the correct village or district in My Farm, or use GPS coordinates before relying on weather data.');
 }
 function summarizeSeasonal(daily) {
-  const windows = [0,30,60,90].map((start, index) => {
+  const sumAvailable = (rows, key) => {
+    const values = rows.map(row => row[key]).filter(value => value != null && Number.isFinite(Number(value))).map(Number);
+    return values.length ? values.reduce((total, value) => total + value, 0) : null;
+  };
+  const meanAvailable = (rows, key) => {
+    const values = rows.map(row => row[key]).filter(value => value != null && Number.isFinite(Number(value))).map(Number);
+    return values.length ? values.reduce((total, value) => total + value, 0) / values.length : null;
+  };
+  const windows = [0,30,60,90].map(start => {
     const rows = daily.slice(start, start + 30);
     if (!rows.length) return null;
-    const sum = key => rows.reduce((total, row) => total + Number(row[key] || 0), 0);
-    return { label: `${start + 1}–${start + rows.length} days`, days: rows.length, rainfallMm: Math.round(sum('rain')), meanTemperatureC: Number((sum('temp') / rows.length).toFixed(1)), et0Mm: Math.round(sum('et0')) };
+    const rain = sumAvailable(rows, 'rain');
+    const et0 = sumAvailable(rows, 'et0');
+    const temp = meanAvailable(rows, 'temp');
+    return { label: `${start + 1}–${start + rows.length} days`, days: rows.length, rainfallMm: rain == null ? null : Math.round(rain), rainfallDataDays: rows.filter(row => row.rain != null).length, meanTemperatureC: temp == null ? null : Number(temp.toFixed(1)), et0Mm: et0 == null ? null : Math.round(et0), et0DataDays: rows.filter(row => row.et0 != null).length };
   }).filter(Boolean);
-  const total = key => daily.reduce((sum, row) => sum + Number(row[key] || 0), 0);
-  return { periods: windows, totalRainfallMm: Math.round(total('rain')), totalEt0Mm: Math.round(total('et0')), averageTemperatureC: daily.length ? Number((total('temp') / daily.length).toFixed(1)) : null, dailyCount: daily.length };
+  const rain = sumAvailable(daily, 'rain');
+  const et0 = sumAvailable(daily, 'et0');
+  const temp = meanAvailable(daily, 'temp');
+  return { periods: windows, totalRainfallMm: rain == null ? null : Math.round(rain), totalEt0Mm: et0 == null ? null : Math.round(et0), averageTemperatureC: temp == null ? null : Number(temp.toFixed(1)), dailyCount: daily.length, rainfallDataDays: daily.filter(row => row.rain != null).length, temperatureDataDays: daily.filter(row => row.temp != null).length, et0DataDays: daily.filter(row => row.et0 != null).length };
 }
 async function getWeather(farm, forceRefresh = false) {
   let coords = null;
@@ -352,7 +364,7 @@ async function getWeather(farm, forceRefresh = false) {
       for (let i = 0; i < times.length; i += 1) {
         const date = String(times[i]).slice(0, 10);
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
-        const bucket = buckets.get(date) || { date, tempSum: 0, humiditySum: 0, rain: 0, et0: 0, tempCount: 0, humidityCount: 0 };
+        const bucket = buckets.get(date) || { date, tempSum: 0, humiditySum: 0, rain: 0, et0: 0, tempCount: 0, humidityCount: 0, rainCount: 0, et0Count: 0 };
         const valueAt = (series) => series?.[i] == null ? NaN : Number(series[i]);
         const temp = valueAt(raw.hourly.temperature_2m);
         const humidity = valueAt(raw.hourly.relative_humidity_2m);
@@ -360,19 +372,19 @@ async function getWeather(farm, forceRefresh = false) {
         const et0 = valueAt(raw.hourly.et0_fao_evapotranspiration);
         if (Number.isFinite(temp)) { bucket.tempSum += temp; bucket.tempCount += 1; }
         if (Number.isFinite(humidity)) { bucket.humiditySum += humidity; bucket.humidityCount += 1; }
-        if (Number.isFinite(rain)) bucket.rain += rain;
-        if (Number.isFinite(et0)) bucket.et0 += et0;
+        if (Number.isFinite(rain)) { bucket.rain += rain; bucket.rainCount += 1; }
+        if (Number.isFinite(et0)) { bucket.et0 += et0; bucket.et0Count += 1; }
         buckets.set(date, bucket);
       }
       const daily = [...buckets.values()].sort((a, b) => a.date.localeCompare(b.date)).map((day) => ({
         date: day.date,
-        temp: day.tempCount ? day.tempSum / day.tempCount : 0,
-        rain: day.rain,
-        humidity: day.humidityCount ? day.humiditySum / day.humidityCount : 0,
-        et0: day.et0
+        temp: day.tempCount ? day.tempSum / day.tempCount : null,
+        rain: day.rainCount ? day.rain : null,
+        humidity: day.humidityCount ? day.humiditySum / day.humidityCount : null,
+        et0: day.et0Count ? day.et0 : null
       }));
       const totals = summarizeSeasonal(daily);
-      seasonal = { available: daily.length >= 90, horizonDays: daily.length, daily, ...totals, source: 'Open-Meteo Seasonal Forecast · ECMWF ensemble mean', model: 'ECMWF Seasonal Seamless (EC46 + SEAS5)', confidence: daily.length >= 90 ? 'Ensemble outlook — uncertainty rises with lead time' : 'Partial seasonal outlook', confidenceNote: 'Model guidance represents regional patterns at about 36 km resolution, not a farm-level guarantee. The first 46 days use sub-seasonal guidance; later periods rely on seasonal model output.', summary: `The ensemble outlook covers ${daily.length} days. It indicates broad temperature and rainfall patterns for planning, not exact daily rain events.` };
+      seasonal = { available: daily.filter(day => day.temp != null && day.rain != null && day.et0 != null).length >= 90, horizonDays: daily.length, daily, ...totals, source: 'Open-Meteo Seasonal Forecast · ECMWF ensemble mean', model: 'ECMWF Seasonal Seamless (EC46 + SEAS5)', confidence: daily.length >= 90 ? 'Ensemble outlook — uncertainty rises with lead time' : 'Partial seasonal outlook', confidenceNote: 'Model guidance represents regional patterns at about 36 km resolution, not a farm-level guarantee. The first 46 days use sub-seasonal guidance; later periods rely on seasonal model output.', summary: `The ensemble outlook covers ${daily.length} days. It indicates broad temperature and rainfall patterns for planning, not exact daily rain events.` };
     }
     const result = { available: true, location: farm?.village || farm?.district || coords.name || DEFAULT_LOCATION.district, coordinates: coords, source: 'Open-Meteo Best Match forecast model', model: 'Open-Meteo Best Match', modelTime: current.time || null, retrievedAt: new Date().toISOString(), isDemo: false, current: { temp: current.temperature_2m == null ? null : Math.round(Number(current.temperature_2m)), feels: current.apparent_temperature == null ? (current.temperature_2m == null ? null : Math.round(Number(current.temperature_2m))) : Math.round(Number(current.apparent_temperature)), condition: currentInfo.condition, description: currentInfo.condition, humidity: current.relative_humidity_2m == null ? null : Math.round(Number(current.relative_humidity_2m)), rain: current.precipitation == null ? null : Number(current.precipitation), wind: current.wind_speed_10m == null ? null : Math.round(Number(current.wind_speed_10m)), icon: currentInfo.icon }, forecasts: forecastDaily.slice(0,5), forecastDaily, seasonal, advisory: 'Current conditions are model-estimated for the selected coordinates, not a direct farm weather-station observation. The next 16 days support short-range planning; the 90–120 day ECMWF seasonal ensemble is broad guidance with increasing uncertainty.' };
     weatherCache.set(cacheKey, { savedAt: Date.now(), value: result });
