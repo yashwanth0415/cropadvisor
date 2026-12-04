@@ -423,7 +423,7 @@ async function sendSmsToUser(userId, title, message) {
   const accountSid=process.env.TWILIO_ACCOUNT_SID, authToken=process.env.TWILIO_AUTH_TOKEN, from=process.env.TWILIO_FROM_NUMBER;
   if(!accountSid||!authToken||!from)return;
   const recipient=get('SELECT phone,sms_enabled FROM users WHERE id=?',[userId]);
-  if(!recipient?.sms_enabled||!/^\\+[1-9]\\d{7,14}$/.test(recipient.phone||''))return;
+  if(!recipient?.sms_enabled||!/^\+[1-9]\d{7,14}$/.test(recipient.phone||''))return;
   const body=new URLSearchParams({To:recipient.phone,From:from,Body:`${title}: ${message}`.slice(0,1500)});
   const response=await fetch(`https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`,{method:'POST',headers:{Authorization:`Basic ${Buffer.from(`${accountSid}:${authToken}`).toString('base64')}`,'Content-Type':'application/x-www-form-urlencoded'},body});
   if(!response.ok)throw new Error(`Twilio returned HTTP ${response.status}`);
@@ -606,7 +606,7 @@ async function handleApi(req, res, url, body) {
   match=pathname.match(/^\/api\/crop-plans\/(\d+)\/start$/);
   if(method==='POST'&&match){
     if(!needWrite())return; const crop=cropFor(Number(match[1])); if(!crop)return sendError(res,404,'Crop not found.');
-    const sowingDate=safeText(body.sowing_date,10); if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(sowingDate)||Number.isNaN(Date.parse(sowingDate+'T00:00:00Z')))return sendError(res,400,'Choose a valid sowing date.');
+    const sowingDate=safeText(body.sowing_date,10); if(!/^\d{4}-\d{2}-\d{2}$/.test(sowingDate)||Number.isNaN(Date.parse(sowingDate+'T00:00:00Z')))return sendError(res,400,'Choose a valid sowing date.');
     if(get("SELECT id FROM crop_plans WHERE user_id=? AND crop_id=? AND status='active'",[user.id,crop.id]))return sendError(res,409,'You already have an active plan for this crop.');
     const result=run('INSERT INTO crop_plans(user_id,crop_id,sowing_date) VALUES(?,?,?)',[user.id,crop.id,sowingDate]); const planId=Number(result.lastInsertRowid); const days=Math.max(45,Number(crop.duration_days)||100);
     const tasks=[[0,'Sowing day','Sowing','Prepare a suitable seedbed. Verify soil moisture and use a locally recommended variety, seed rate, spacing and sowing depth.'],[Math.round(days*.07),'Check emergence','Germination','Inspect several field spots for emergence and gaps. Identify the cause of poor emergence before re-sowing.'],[Math.round(days*.15),'Seedling and plant-population check','Establishment','Check plant population, weeds, crusting and early pest damage. Follow local crop guidance for gap filling or thinning.'],[Math.round(days*.25),'Weed and drainage check','Vegetative growth','Remove weeds while small and keep drainage channels clear without damaging roots.'],[Math.round(days*.35),'Nutrient review','Vegetative growth','Use soil-test results and local crop recommendations before applying fertilizer. Do not guess a dose.'],[Math.round(days*.5),'Root-zone moisture check','Vegetative growth','Check soil moisture and recent rainfall. Irrigate only when needed and avoid waterlogging.'],[Math.round(days*.62),'Pest and disease scouting','Crop protection','Inspect leaves and stems. Get symptoms identified locally before using any pesticide.'],[Math.round(days*.72),'Flowering-stage protection','Flowering','Monitor moisture stress, heat and pests. Follow local advice and protect pollinators.'],[Math.round(days*.84),'Pod or grain development check','Reproductive growth','Monitor crop condition, disease and moisture; use local advisories for irrigation and crop protection.'],[Math.round(days*.94),'Pre-harvest readiness','Maturity','Check variety-specific maturity signs and prepare clean, dry storage and harvest equipment.'],[days,'Harvest and storage','Harvest','Harvest at locally recommended maturity. Dry and store produce safely; record yield and lessons.']];
@@ -661,7 +661,7 @@ async function handleApi(req, res, url, body) {
   if (method === 'PUT' && pathname === '/api/profile') {
     if (!needWrite()) return; const name = safeText(body.name, 100); const language = ['en', 'te', 'hi', 'ta', 'kn', 'mr'].includes(body.language) ? body.language : 'en';
     if (name.length < 2) return sendError(res, 400, 'Please enter a name with at least 2 characters.');
-    const phone=safeText(body.phone,20); if(phone&&!/^\\+[1-9]\\d{7,14}$/.test(phone))return sendError(res,400,'Enter phone in international format, e.g. +919876543210.');
+    const phone=safeText(body.phone,20); if(phone&&!/^\+[1-9]\d{7,14}$/.test(phone))return sendError(res,400,'Enter phone in international format, e.g. +919876543210.');
     const smsEnabled=body.sms_enabled===true||body.sms_enabled==='1'?1:0; if(smsEnabled&&!phone)return sendError(res,400,'Add a phone number before enabling SMS alerts.');
     run('UPDATE users SET name=?,language=?,phone=?,sms_enabled=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',[name,language,phone||null,smsEnabled,user.id]);
     return sendJson(res,200,{success:true,user:get('SELECT id,name,email,language,phone,sms_enabled,created_at FROM users WHERE id=?',[user.id])});
