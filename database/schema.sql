@@ -4,6 +4,8 @@ CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  phone TEXT,
+  sms_enabled INTEGER NOT NULL DEFAULT 0,
   password_hash TEXT NOT NULL,
   language TEXT NOT NULL DEFAULT 'en',
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -143,3 +145,9 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user ON push_subscriptions(user_id);
+
+
+CREATE TABLE IF NOT EXISTS crop_plans (id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,crop_id INTEGER NOT NULL,sowing_date TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'active',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,completed_at TEXT,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,FOREIGN KEY(crop_id) REFERENCES crops(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS crop_plan_tasks (id INTEGER PRIMARY KEY AUTOINCREMENT,plan_id INTEGER NOT NULL,title TEXT NOT NULL,instructions TEXT NOT NULL,due_date TEXT NOT NULL,stage TEXT NOT NULL,priority TEXT NOT NULL DEFAULT 'normal',is_completed INTEGER NOT NULL DEFAULT 0,completed_at TEXT,reminder_sent_at TEXT,FOREIGN KEY(plan_id) REFERENCES crop_plans(id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS idx_crop_plans_user ON crop_plans(user_id,status);
+CREATE INDEX IF NOT EXISTS idx_crop_tasks_due ON crop_plan_tasks(due_date,is_completed,reminder_sent_at);

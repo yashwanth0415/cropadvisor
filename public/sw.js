@@ -1,8 +1,9 @@
-const CACHE_NAME = 'plantpulse-shell-v3';
+const CACHE_NAME = 'climate-saathi-shell-v5';
 const SHELL_FILES = [
   '/',
   '/assets/css/style.css',
   '/assets/css/plantpulse-app.css',
+  '/assets/css/climate-saathi.css',
   '/assets/js/app.js',
   '/assets/images/plantpulse-mark.svg',
   '/manifest.webmanifest'
@@ -37,7 +38,7 @@ self.addEventListener('fetch', (event) => {
 self.addEventListener('push', (event) => {
   let payload = {};
   try { payload = event.data ? event.data.json() : {}; } catch { payload = { body: event.data?.text() || '' }; }
-  const title = payload.title || 'PlantPulse update';
+  const title = payload.title || 'Climate Saathi update';
   const options = {
     body: payload.body || 'There is a new farming update for your location.',
     icon: '/assets/images/plantpulse-mark.svg',
