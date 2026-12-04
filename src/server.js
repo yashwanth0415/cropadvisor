@@ -416,7 +416,17 @@ async function searchLocations(query) {
 function notify(userId, type, severity, title, message, url = '/#/notifications') {
   const result = run('INSERT INTO notifications(user_id,type,severity,title,message) VALUES(?,?,?,?,?)', [userId, type, severity, title, message]);
   sendPushToUser(userId, title, message, url).catch(() => {});
+  sendSmsToUser(userId, title, message).catch((error) => console.warn('SMS delivery failed:', error.message));
   return result;
+}
+async function sendSmsToUser(userId, title, message) {
+  const accountSid=process.env.TWILIO_ACCOUNT_SID, authToken=process.env.TWILIO_AUTH_TOKEN, from=process.env.TWILIO_FROM_NUMBER;
+  if(!accountSid||!authToken||!from)return;
+  const recipient=get('SELECT phone,sms_enabled FROM users WHERE id=?',[userId]);
+  if(!recipient?.sms_enabled||!/^\\+[1-9]\\d{7,14}$/.test(recipient.phone||''))return;
+  const body=new URLSearchParams({To:recipient.phone,From:from,Body:`${title}: ${message}`.slice(0,1500)});
+  const response=await fetch(`https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`,{method:'POST',headers:{Authorization:`Basic ${Buffer.from(`${accountSid}:${authToken}`).toString('base64')}`,'Content-Type':'application/x-www-form-urlencoded'},body});
+  if(!response.ok)throw new Error(`Twilio returned HTTP ${response.status}`);
 }
 async function sendPushToUser(userId, title, message, url) {
   if (!webPush || !process.env.VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY) return;
@@ -580,6 +590,24 @@ async function handleApi(req, res, url, body) {
     const savedFarm = farmFor(user.id);
     return sendJson(res, 200, { success: true, farm: savedFarm });
   }
+  if (method === 'GET' && pathname === '/api/crop-plans') {
+    const plans=all("SELECT p.*,c.name AS crop_name,c.local_name,c.icon,c.duration_days FROM crop_plans p JOIN crops c ON c.id=p.crop_id WHERE p.user_id=? ORDER BY CASE p.status WHEN 'active' THEN 0 ELSE 1 END,p.created_at DESC",[user.id]);
+    return sendJson(res,200,{plans:plans.map(p=>({...p,tasks:all('SELECT * FROM crop_plan_tasks WHERE plan_id=? ORDER BY due_date,id',[p.id])}))});
+  }
+  match=pathname.match(/^\\/api\\/crop-plans\\/(\\d+)\\/start$/);
+  if(method==='POST'&&match){
+    if(!needWrite())return; const crop=cropFor(Number(match[1])); if(!crop)return sendError(res,404,'Crop not found.');
+    const sowingDate=safeText(body.sowing_date,10); if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(sowingDate)||Number.isNaN(Date.parse(sowingDate+'T00:00:00Z')))return sendError(res,400,'Choose a valid sowing date.');
+    if(get("SELECT id FROM crop_plans WHERE user_id=? AND crop_id=? AND status='active'",[user.id,crop.id]))return sendError(res,409,'You already have an active plan for this crop.');
+    const result=run('INSERT INTO crop_plans(user_id,crop_id,sowing_date) VALUES(?,?,?)',[user.id,crop.id,sowingDate]); const planId=Number(result.lastInsertRowid); const days=Math.max(45,Number(crop.duration_days)||100);
+    const tasks=[[0,'Sowing day','Sowing','Prepare a suitable seedbed. Verify soil moisture and use a locally recommended variety, seed rate, spacing and sowing depth.'],[Math.round(days*.07),'Check emergence','Germination','Inspect several field spots for emergence and gaps. Identify the cause of poor emergence before re-sowing.'],[Math.round(days*.15),'Seedling and plant-population check','Establishment','Check plant population, weeds, crusting and early pest damage. Follow local crop guidance for gap filling or thinning.'],[Math.round(days*.25),'Weed and drainage check','Vegetative growth','Remove weeds while small and keep drainage channels clear without damaging roots.'],[Math.round(days*.35),'Nutrient review','Vegetative growth','Use soil-test results and local crop recommendations before applying fertilizer. Do not guess a dose.'],[Math.round(days*.5),'Root-zone moisture check','Vegetative growth','Check soil moisture and recent rainfall. Irrigate only when needed and avoid waterlogging.'],[Math.round(days*.62),'Pest and disease scouting','Crop protection','Inspect leaves and stems. Get symptoms identified locally before using any pesticide.'],[Math.round(days*.72),'Flowering-stage protection','Flowering','Monitor moisture stress, heat and pests. Follow local advice and protect pollinators.'],[Math.round(days*.84),'Pod or grain development check','Reproductive growth','Monitor crop condition, disease and moisture; use local advisories for irrigation and crop protection.'],[Math.round(days*.94),'Pre-harvest readiness','Maturity','Check variety-specific maturity signs and prepare clean, dry storage and harvest equipment.'],[days,'Harvest and storage','Harvest','Harvest at locally recommended maturity. Dry and store produce safely; record yield and lessons.']];
+    const insert=database.prepare('INSERT INTO crop_plan_tasks(plan_id,title,instructions,due_date,stage,priority) VALUES(?,?,?,?,?,?)');
+    for(const [offset,title,stage,instructions] of tasks){const due=new Date(sowingDate+'T00:00:00Z');due.setUTCDate(due.getUTCDate()+offset);insert.run(planId,title,instructions,due.toISOString().slice(0,10),stage,offset===0?'high':'normal');}
+    notify(user.id,'crop','low',crop.name+' farming plan started','Your dated crop checklist is ready. Open My Farm to follow each step.','/#/farm');
+    return sendJson(res,201,{success:true,plan:get('SELECT * FROM crop_plans WHERE id=?',[planId]),tasks:all('SELECT * FROM crop_plan_tasks WHERE plan_id=? ORDER BY due_date,id',[planId])});
+  }
+  match=pathname.match(/^\\/api\\/crop-plan-tasks\\/(\\d+)$/);
+  if(method==='PATCH'&&match){if(!needWrite())return;const task=get('SELECT t.*,p.id AS owner_plan_id FROM crop_plan_tasks t JOIN crop_plans p ON p.id=t.plan_id WHERE t.id=? AND p.user_id=?',[Number(match[1]),user.id]);if(!task)return sendError(res,404,'Crop task not found.');run('UPDATE crop_plan_tasks SET is_completed=?,completed_at=? WHERE id=?',[body.is_completed?1:0,body.is_completed?new Date().toISOString():null,task.id]);const left=Number(get('SELECT COUNT(*) AS count FROM crop_plan_tasks WHERE plan_id=? AND is_completed=0',[task.owner_plan_id]).count);if(!left)run("UPDATE crop_plans SET status='completed',completed_at=? WHERE id=?",[new Date().toISOString(),task.owner_plan_id]);else run("UPDATE crop_plans SET status='active',completed_at=NULL WHERE id=?",[task.owner_plan_id]);return sendJson(res,200,{success:true,remaining:left});}
   if (method === 'GET' && pathname === '/api/saved-crops') return sendJson(res, 200, { crops: all('SELECT c.*,s.created_at AS saved_at FROM saved_crops s JOIN crops c ON c.id=s.crop_id WHERE s.user_id=? ORDER BY s.created_at DESC', [user.id]) });
   match = pathname.match(/^\/api\/saved-crops\/(\d+)$/);
   if (method === 'POST' && match) {
@@ -620,12 +648,14 @@ async function handleApi(req, res, url, body) {
   if (method === 'POST' && pathname === '/api/notifications/read-all') { if (!needWrite()) return; run('UPDATE notifications SET is_read=1 WHERE user_id=?', [user.id]); return sendJson(res, 200, { success: true }); }
   match = pathname.match(/^\/api\/notifications\/(\d+)$/);
   if (method === 'DELETE' && match) { if (!needWrite()) return; run('DELETE FROM notifications WHERE id=? AND user_id=?', [Number(match[1]), user.id]); return sendJson(res, 200, { success: true }); }
-  if (method === 'GET' && pathname === '/api/profile') return sendJson(res, 200, { user, farm: farmFor(user.id) });
+  if (method === 'GET' && pathname === '/api/profile') return sendJson(res, 200, { user: get('SELECT id,name,email,language,phone,sms_enabled,created_at FROM users WHERE id=?',[user.id]), farm: farmFor(user.id) });
   if (method === 'PUT' && pathname === '/api/profile') {
     if (!needWrite()) return; const name = safeText(body.name, 100); const language = ['en', 'te', 'hi', 'ta', 'kn', 'mr'].includes(body.language) ? body.language : 'en';
     if (name.length < 2) return sendError(res, 400, 'Please enter a name with at least 2 characters.');
-    run('UPDATE users SET name=?,language=?,updated_at=CURRENT_TIMESTAMP WHERE id=?', [name, language, user.id]);
-    return sendJson(res, 200, { success: true, user: get('SELECT id,name,email,language,created_at FROM users WHERE id=?', [user.id]) });
+    const phone=safeText(body.phone,20); if(phone&&!/^\\+[1-9]\\d{7,14}$/.test(phone))return sendError(res,400,'Enter phone in international format, e.g. +919876543210.');
+    const smsEnabled=body.sms_enabled===true||body.sms_enabled==='1'?1:0; if(smsEnabled&&!phone)return sendError(res,400,'Add a phone number before enabling SMS alerts.');
+    run('UPDATE users SET name=?,language=?,phone=?,sms_enabled=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',[name,language,phone||null,smsEnabled,user.id]);
+    return sendJson(res,200,{success:true,user:get('SELECT id,name,email,language,phone,sms_enabled,created_at FROM users WHERE id=?',[user.id])});
   }
   return sendError(res, 404, 'API endpoint not found.');
 }
