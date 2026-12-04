@@ -167,7 +167,7 @@ function scoreCrops(input = {}, weather = {}) {
   const daily = Array.isArray(seasonal.daily) ? seasonal.daily : [];
   const forecastDaily = Array.isArray(weather.forecastDaily) ? weather.forecastDaily : [];
   // Do not manufacture 90–120 day rainfall totals when the seasonal provider is unavailable.
-  const hasSeasonalOutlook = seasonal.available === true && daily.length >= 90;
+  const seasonalFeedAvailable = seasonal.available === true && daily.length >= 90;
   const shortRangeTemps = forecastDaily.map((day) => (Number(day.high) + Number(day.low)) / 2).filter(Number.isFinite);
   const currentTemperatureAvailable = weather.current?.temp != null && Number.isFinite(Number(weather.current.temp));
   const hasWeatherData = weather?.available !== false && (currentTemperatureAvailable || shortRangeTemps.length > 0);
@@ -177,24 +177,30 @@ function scoreCrops(input = {}, weather = {}) {
   return all('SELECT * FROM crops').map((crop) => {
     const profile = cropWaterProfile(crop);
     const cropDuration = Number(crop.duration_days || 110);
-    const evaluationDays = hasSeasonalOutlook
+    const evaluationDays = seasonalFeedAvailable
       ? Math.min(cropDuration, daily.length, SEASONAL_DAYS)
       : (hasWeatherData ? Math.min(cropDuration, Math.max(1, forecastDaily.length || 1)) : 0);
-    const cycle = hasSeasonalOutlook ? daily.slice(0, evaluationDays) : [];
-    const cycleRain = hasSeasonalOutlook ? cycle.reduce((sum, day) => sum + Number(day.rain || 0), 0) : null;
-    const et0 = hasSeasonalOutlook ? cycle.reduce((sum, day) => sum + Number(day.et0 || 0), 0) : null;
-    const meanTemp = cycle.length
-      ? cycle.reduce((sum, day) => sum + Number(day.temp || 0), 0) / cycle.length
+    const cycle = seasonalFeedAvailable ? daily.slice(0, evaluationDays) : [];
+    const validRainDays = cycle.filter(day => day.rain != null && Number.isFinite(Number(day.rain)));
+    const validTempDays = cycle.filter(day => day.temp != null && Number.isFinite(Number(day.temp)));
+    const validEt0Days = cycle.filter(day => day.et0 != null && Number.isFinite(Number(day.et0)));
+    const requiredWeatherDays = Math.ceil(Math.max(1, evaluationDays) * 0.8);
+    const hasSeasonalOutlook = seasonalFeedAvailable && validRainDays.length >= requiredWeatherDays && validTempDays.length >= requiredWeatherDays && validEt0Days.length >= requiredWeatherDays;
+    const cycleRain = validRainDays.length ? validRainDays.reduce((sum, day) => sum + Number(day.rain), 0) : null;
+    const et0 = validEt0Days.length ? validEt0Days.reduce((sum, day) => sum + Number(day.et0), 0) : null;
+    const meanTemp = validTempDays.length
+      ? validTempDays.reduce((sum, day) => sum + Number(day.temp), 0) / validTempDays.length
       : fallbackTemperature;
-    const meanHumidity = cycle.length
-      ? cycle.reduce((sum, day) => sum + Number(day.humidity || 0), 0) / cycle.length
-      : Number(weather.current?.humidity ?? 60);
+    const validHumidityDays = cycle.filter(day => day.humidity != null && Number.isFinite(Number(day.humidity)));
+    const meanHumidity = validHumidityDays.length
+      ? validHumidityDays.reduce((sum, day) => sum + Number(day.humidity), 0) / validHumidityDays.length
+      : null;
     const cropDemand = hasSeasonalOutlook && et0 > 0
       ? et0 * profile.kc
       : profile.demand * evaluationDays / Math.max(1, cropDuration);
-    const effectiveRain = hasSeasonalOutlook ? cycleRain * 0.68 : null;
-    const irrigationGap = hasSeasonalOutlook ? Math.max(0, cropDemand - effectiveRain) : null;
-    const gapRatio = hasSeasonalOutlook && cropDemand > 0 ? Math.min(1, irrigationGap / cropDemand) : 0.5;
+    const effectiveRain = hasSeasonalOutlook && cycleRain != null ? cycleRain * 0.68 : null;
+    const irrigationGap = hasSeasonalOutlook && effectiveRain != null ? Math.max(0, cropDemand - effectiveRain) : null;
+    const gapRatio = hasSeasonalOutlook && irrigationGap != null && cropDemand > 0 ? Math.min(1, irrigationGap / cropDemand) : 0.5;
     let score = 55;
     const seasonMatch = String(crop.season || '').toLowerCase().includes(season);
     score += seasonMatch ? 12 : -9;
@@ -205,7 +211,7 @@ function scoreCrops(input = {}, weather = {}) {
       else if (meanTemp < min - 4 || meanTemp > max + 4) score -= 8;
       else score -= 3;
     }
-    if (hasSeasonalOutlook) score += (1 - gapRatio) * 14;
+    if (hasSeasonalOutlook && irrigationGap != null) score += (1 - gapRatio) * 14;
     if (water === 'rainfed') score += (Number(crop.drought_tolerance || 1) - 2) * 3;
     if (water === 'limited') score += (Number(crop.water_flexibility || 1) - 2) * 2;
     if (water === 'good') score += crop.water_need === 'High' ? 6 : 2;
@@ -220,16 +226,16 @@ function scoreCrops(input = {}, weather = {}) {
       if (ph >= 5.5 && ph <= 7.5) score += 3;
       else if (ph < 5 || ph > 8) score -= 3;
     }
-    const dryDays = hasSeasonalOutlook ? cycle.filter((day) => Number(day.rain || 0) < 1).length : null;
-    if (hasSeasonalOutlook && cycle.length && dryDays / cycle.length > .72 && water === 'rainfed') score -= 5;
+    const dryDays = hasSeasonalOutlook ? validRainDays.filter((day) => Number(day.rain) < 1).length : null;
+    if (hasSeasonalOutlook && validRainDays.length && dryDays / validRainDays.length > .72 && water === 'rainfed') score -= 5;
     const cycleCovered = hasSeasonalOutlook && cropDuration <= seasonal.horizonDays;
     if (cropDuration > 120) score -= cropDuration > 150 ? 14 : 8;
     else if (cropDuration >= 90 && cropDuration <= 120) score += 4;
     score = Math.round(Math.max(25, Math.min(96, score)));
-    const risk = hasSeasonalOutlook
+    const risk = hasSeasonalOutlook && irrigationGap != null
       ? (score >= 79 && gapRatio < .42 ? 'Low' : score >= 64 && gapRatio < .65 ? 'Moderate' : 'High')
       : 'Review';
-    const irrigationLevel = hasSeasonalOutlook
+    const irrigationLevel = hasSeasonalOutlook && irrigationGap != null
       ? (irrigationGap < cropDemand * .18 ? 'Lower' : irrigationGap < cropDemand * .48 ? 'Supplemental' : 'Higher')
       : 'Review';
     let irrigationAdvice;
