@@ -66,55 +66,32 @@ function parseProbabilities(html, plainText) {
   return rows;
 }
 
-async function getLiveEnso(forceRefresh = false) {
-  if (!forceRefresh && ensoCache.value && Date.now() - ensoCache.savedAt < ENSO_CACHE_MS) return ensoCache.value;
-  try {
-    const [discussionHtml, probabilityHtml] = await Promise.all([fetchText(ENSO_DISCUSSION_URL), fetchText(ENSO_PROBABILITIES_URL)]);
-    const discussionText = htmlText(discussionHtml);
-    const probabilityText = htmlText(probabilityHtml);
-    const issued = discussionText.match(/(\d{1,2}\s+[A-Za-z]+\s+\d{4})\s+ENSO Alert System Status/i);
-    const statusMatch = discussionText.match(/ENSO Alert System Status\s*:\s*([^\n]+)/i);
-    const synopsisMatch = discussionText.match(/Synopsis\s*:\s*([\s\S]*?)(?:\nDiscussion\b|\nCompared to last month|\nThe CPC Official ENSO outlook)/i);
-    const nextMatch = discussionText.match(/next ENSO Diagnostics Discussion is scheduled for\s+(\d{1,2}\s+[A-Za-z]+\s+\d{4})/i);
-    const status = statusMatch ? statusMatch[1].trim() : '';
-    const synopsis = synopsisMatch ? synopsisMatch[1].replace(/\s+/g, ' ').trim() : '';
-    const probabilityIssued = probabilityText.match(/Issued\s+([A-Za-z]+\s+\d{4})/i);
-    const probabilities = parseProbabilities(probabilityHtml, probabilityText);
-    if (!issued || !status || !synopsis) throw new Error('NOAA bulletin could not be parsed; no unverified phase will be displayed.');
-    const phase = phaseFromStatus(status, synopsis);
-    if (phase === 'Unknown') throw new Error('NOAA bulletin did not contain a recognized ENSO phase.');
-    const value = {
-      available: true,
-      isDemo: false,
-      isStale: false,
-      phase,
-      status,
-      date: issued[1],
-      probabilityIssued: probabilityIssued ? probabilityIssued[1] : issued[1],
-      nextDiscussionDate: nextMatch ? nextMatch[1] : null,
-      summary: synopsis,
-      probabilities,
-      probabilitiesAvailable: probabilities.length > 0,
-      source: ENSO_DISCUSSION_URL,
-      probabilitiesSource: ENSO_PROBABILITIES_URL,
-      updatedAt: new Date().toISOString(),
-      note: 'ENSO is a global Pacific climate pattern. Its probabilities are not a village-level rainfall or disaster forecast.'
-    };
-    ensoCache.savedAt = Date.now();
-    ensoCache.value = value;
-    return value;
-  } catch (error) {
-    if (ensoCache.value) {
-      return { ...ensoCache.value, isStale: true, refreshError: String(error.message || 'NOAA refresh failed').slice(0,180) };
-    }
-    return {
-      available: false, isDemo: false, isStale: false, phase: 'Unavailable', status: 'Official NOAA bulletin unavailable',
-      date: null, probabilityIssued: null, nextDiscussionDate: null, summary: 'The official NOAA ENSO bulletin could not be retrieved or parsed. No phase or probability has been guessed.',
-      probabilities: [], probabilitiesAvailable: false, source: ENSO_DISCUSSION_URL, probabilitiesSource: ENSO_PROBABILITIES_URL,
-      updatedAt: null, note: 'Try refreshing later. Do not use an unavailable ENSO feed to make a farm decision.',
-      error: String(error.message || 'NOAA refresh failed').slice(0,180)
-    };
-  }
+async function getLiveEnso() {
+  // Fixed illustrative ENSO snapshot. This endpoint makes no NOAA or other network requests.
+  // Values are demonstration examples, not current official ENSO probabilities.
+  return {
+    available: true,
+    isDemo: true,
+    isStale: false,
+    phase: 'Neutral (sample)',
+    status: 'Illustrative ENSO scenario — not an official bulletin',
+    date: 'Sample dataset',
+    probabilityIssued: 'Sample dataset',
+    nextDiscussionDate: null,
+    summary: 'This fixed example shows how ENSO phases and seasonal probabilities can be presented. It is not a report of current Pacific Ocean conditions and must not be used as a seasonal climate forecast.',
+    probabilities: [
+      { season: 'DJF', laNina: 20, neutral: 55, elNino: 25 },
+      { season: 'JFM', laNina: 15, neutral: 55, elNino: 30 },
+      { season: 'FMA', laNina: 10, neutral: 50, elNino: 40 },
+      { season: 'MAM', laNina: 10, neutral: 45, elNino: 45 },
+      { season: 'AMJ', laNina: 10, neutral: 40, elNino: 50 }
+    ],
+    probabilitiesAvailable: true,
+    source: '',
+    probabilitiesSource: '',
+    updatedAt: null,
+    note: 'Illustrative ENSO demonstration only. ENSO is a large-scale Pacific climate pattern; these sample probabilities do not describe current conditions or predict local rainfall.'
+  };
 }
 
 function generateFarmerAnswer({ message, language = 'en' }) {
