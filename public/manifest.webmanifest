@@ -1,11 +1,11 @@
 {
-  "name": "Climate Saathi",
-  "short_name": "Climate Saathi",
+  "name": "ClimateSaathi",
+  "short_name": "ClimateSaathi",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f7f8f3",
   "theme_color": "#173f32",
   "icons": [
-    { "src": "/assets/images/plantpulse-mark.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+    { "src": "/assets/images/climatesaathi-mark.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
   ]
 }
