@@ -1,8 +1,9 @@
-const CACHE_NAME = 'climate-saathi-shell-v4';
+const CACHE_NAME = 'climate-saathi-shell-v5';
 const SHELL_FILES = [
   '/',
   '/assets/css/style.css',
   '/assets/css/plantpulse-app.css',
+  '/assets/css/climate-saathi.css',
   '/assets/js/app.js',
   '/assets/images/plantpulse-mark.svg',
   '/manifest.webmanifest'
