@@ -468,7 +468,7 @@ async function handleApi(req, res, url, body) {
   const needAuth = () => ensureAuth(res, user);
   const needWrite = () => needAuth() && ensureCsrf(req, res, session);
 
-  if (method === 'GET' && pathname === '/api/health') return sendJson(res, 200, { status: 'ok', app: 'Climate Saathi', timestamp: new Date().toISOString(), runtime: process.version });
+  if (method === 'GET' && pathname === '/api/health') return sendJson(res, 200, { status: 'ok', app: 'ClimateSaathi', timestamp: new Date().toISOString(), runtime: process.version });
   if (method === 'POST' && pathname === '/api/public/chat') {
     const ip = req.socket.remoteAddress || 'public';
     const now = Date.now();
@@ -488,16 +488,16 @@ async function handleApi(req, res, url, body) {
       return sendError(res, status, safeText(error.message, 260) || 'The assistant could not answer just now.');
     }
   }
-  if (method === 'GET' && pathname === '/api/public/config') return sendJson(res, 200, { demoAvailable: process.env.NODE_ENV !== 'production' || process.env.SEED_DEMO === 'true' });
+  if (method === 'GET' && pathname === '/api/public/config') return sendJson(res, 200, { demoAvailable: process.env.NODE_ENV !== 'production' || process.env.SEED_DEMO === 'true', aiEnabled: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) });
   if (method === 'GET' && pathname === '/api/session') return sendJson(res, 200, user ? { authenticated: true, user, farm: farmFor(user.id), csrf: session.csrf } : { authenticated: false });
   if (method === 'GET' && pathname === '/api/public/overview') {
     const latitude = clampNumber(url.searchParams.get('latitude'), -90, 90);
     const longitude = clampNumber(url.searchParams.get('longitude'), -180, 180);
     const selectedName = safeText(url.searchParams.get('location') || '', 100);
     const farm = { ...DEFAULT_LOCATION, state: safeText(url.searchParams.get('state') || DEFAULT_LOCATION.state, 100), district: selectedName || DEFAULT_LOCATION.district, village: selectedName || DEFAULT_LOCATION.village, latitude: latitude ?? DEFAULT_LOCATION.latitude, longitude: longitude ?? DEFAULT_LOCATION.longitude, irrigation_type: 'unknown', soil_type: 'unknown' };
-    const weather = await getWeather(farm);
+    const [weather, climate] = await Promise.all([getWeather(farm), climateData()]);
     const recommendations = scoreCrops({ season: currentSeasonIndia(), soil_type: 'unknown', irrigation: 'unknown' }, weather).slice(0, 3).map((item) => ({ ...item.crop, score: item.score, suitability_score: item.score, risk_level: item.risk, reason: item.reason, advisory: item.advisory }));
-    return sendJson(res, 200, { farm, weather, recommendations, season: currentSeasonIndia(), updatedAt: new Date().toISOString() });
+    return sendJson(res, 200, { farm, weather, climate, recommendations, season: currentSeasonIndia(), updatedAt: new Date().toISOString() });
   }
   if (method === 'GET' && pathname === '/api/locations/search') {
     try { return sendJson(res, 200, await searchLocations(url.searchParams.get('q') || '')); }
@@ -791,7 +791,7 @@ initializeDatabase();
 dispatchDueCropTasks();
 const cropReminderTimer=setInterval(dispatchDueCropTasks,15*60*1000); cropReminderTimer.unref();
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`\n🌱 Climate Saathi is running at http://localhost:${PORT}`);
+  console.log(`\n🌱 ClimateSaathi is running at http://localhost:${PORT}`);
   if (process.env.NODE_ENV !== 'production' || process.env.SEED_DEMO === 'true') console.log('Local demo login: demo@plantpulse.in / PlantPulse@123');
   console.log(`SQLite database: ${DB_FILE}`);
   console.log('Weather provider: Open-Meteo forecast + ECMWF seasonal outlook (internet required)');
@@ -802,7 +802,7 @@ server.listen(PORT, '0.0.0.0', () => {
 let closing = false;
 function shutdown() {
   if (closing) return; closing = true;
-  console.log('\nClosing Climate Saathi…');
+  console.log('\nClosing ClimateSaathi…');
   server.close(() => { closeDatabase(); process.exit(0); });
   setTimeout(() => { closeDatabase(); process.exit(1); }, 8000).unref();
 }
