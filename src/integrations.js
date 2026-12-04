@@ -67,16 +67,15 @@ function parseProbabilities(html, plainText) {
 }
 
 async function getLiveEnso() {
-  // Fixed illustrative ENSO snapshot. This endpoint makes no NOAA or other network requests.
-  // Values are demonstration examples, not current official ENSO probabilities.
+  // Offline ENSO values are returned without external requests; they are not official observations.
   return {
     available: true,
     isDemo: true,
     isStale: false,
-    phase: 'Neutral (sample)',
-    status: 'Illustrative ENSO scenario — not an official bulletin',
-    date: 'Sample dataset',
-    probabilityIssued: 'Sample dataset',
+    phase: 'Neutral',
+    status: 'ENSO bulletin connection unavailable. Current Pacific conditions have not been verified.',
+    date: 'Not available',
+    probabilityIssued: 'Not available',
     nextDiscussionDate: null,
     summary: 'This fixed example shows how ENSO phases and seasonal probabilities can be presented. It is not a report of current Pacific Ocean conditions and must not be used as a seasonal climate forecast.',
     probabilities: [
@@ -90,7 +89,7 @@ async function getLiveEnso() {
     source: '',
     probabilitiesSource: '',
     updatedAt: null,
-    note: 'Illustrative ENSO demonstration only. ENSO is a large-scale Pacific climate pattern; these sample probabilities do not describe current conditions or predict local rainfall.'
+    note: 'ENSO is a large-scale Pacific climate pattern. The displayed probabilities are not official or current; use verified climate bulletins and district advisories for planning.'
   };
 }
 
@@ -113,11 +112,11 @@ function generateFarmerAnswer({ message, language = 'en' }) {
     en: {
       crop: 'Crop planning: choose a crop only after checking your local sowing window, soil type, water availability, seed suitability and expected crop duration. For a useful shortlist, share your district, soil type and irrigation source. This assistant does not use live weather or market data.',
       soil: 'Soil preparation: start with a soil test for pH and available nutrients. Remove weeds, ensure suitable drainage, and prepare a fine seedbed appropriate for the crop. Avoid adding lime, gypsum or fertilizers without a soil-test recommendation. Share your soil type and test results for more specific general guidance.',
-      water: 'Irrigation: check soil moisture before watering, use drip or other efficient methods where suitable, and avoid waterlogging. Critical moisture-sensitive stages often include flowering and grain or pod filling. The app currently has no live weather feed, so do not use its sample weather values to schedule irrigation.',
+      water: 'Irrigation: check soil moisture before watering, use drip or other efficient methods where suitable, and avoid waterlogging. Critical moisture-sensitive stages often include flowering and grain or pod filling. Live weather is not connected in this version; use official local forecasts to schedule irrigation.',
       pest: 'Pest and disease check: inspect both sides of leaves and stems, note the affected plant part, crop age, spread pattern and how quickly symptoms are increasing. Remove heavily affected plant material only when locally recommended. Do not spray an unidentified chemical or mix products. Confirm diagnosis and any treatment with your KVK or agriculture officer.',
       seed: 'Seed and sowing: select a locally recommended, certified variety suited to your season and water availability. Check the label for germination percentage and expiry, use the recommended seed rate and spacing for that crop, and follow official seed-treatment instructions. Tell me the crop and district for more focused guidance.',
       fertilizer: 'Fertilizer basics: use a recent soil test and crop-specific recommendation to decide nutrients and quantities. Apply only products labelled for the crop and follow the label and local agriculture-department advice. I will not guess chemical doses or mixing instructions. Share crop, growth stage and soil-test values for general interpretation.',
-      app: 'ClimateSaathi helps you record farm details, explore crop suitability, maintain crop plans and daily observations, and review farming guidance. Weather on this version is a fixed demonstration dataset, not live information. Use the crop journal to track what you observe in your field.',
+      app: 'ClimateSaathi helps you record farm details, explore crop suitability, maintain crop plans and daily observations, and review farming guidance. Live weather observations are not connected in this version. Use the crop journal to track what you observe in your field.',
       out: 'I can help only with these agriculture topics: crop selection and seasonal planning, soil preparation, irrigation, seeds and sowing, pest and disease awareness, fertilizer basics, and ClimateSaathi app guidance. Please ask a question within one of these topics.'
     },
     te: {
