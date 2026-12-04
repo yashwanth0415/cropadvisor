@@ -2,7 +2,7 @@
   "name": "climate-saathi",
   "version": "2.1.0",
   "private": true,
-  "description": "Climate Saathi — climate risk awareness, farmer alerts and step-by-step crop lifecycle guidance.",
+  "description": "ClimateSaathi — climate risk awareness, farmer alerts and day-by-day crop lifecycle guidance.",
   "main": "src/server.js",
   "engines": {
     "node": ">=22.5.0"
