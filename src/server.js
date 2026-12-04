@@ -40,7 +40,10 @@ if (process.env.NODE_ENV === 'production' && (!process.env.APP_SECRET || APP_SEC
 }
 const DEFAULT_LOCATION = { state: process.env.DEFAULT_STATE || 'Telangana', district: process.env.DEFAULT_DISTRICT || 'Warangal', village: process.env.DEFAULT_VILLAGE || 'Warangal', latitude: 17.9689, longitude: 79.5941 };
 const weatherCache = new Map();
-const WEATHER_CACHE_MS = 25 * 60 * 1000;
+const weatherInFlight = new Map();
+const weatherRateLimitedUntil = new Map();
+const WEATHER_CACHE_MS = 60 * 60 * 1000;
+const WEATHER_RATE_LIMIT_COOLDOWN_MS = 5 * 60 * 1000;
 const SEASONAL_DAYS = 120;
 const loginAttempts = new Map();
 const chatAttempts = new Map();
@@ -338,7 +341,7 @@ function summarizeSeasonal(daily) {
   const temp = meanAvailable(daily, 'temp');
   return { periods: windows, totalRainfallMm: rain == null ? null : Math.round(rain), totalEt0Mm: et0 == null ? null : Math.round(et0), averageTemperatureC: temp == null ? null : Number(temp.toFixed(1)), dailyCount: daily.length, rainfallDataDays: daily.filter(row => row.rain != null).length, temperatureDataDays: daily.filter(row => row.temp != null).length, et0DataDays: daily.filter(row => row.et0 != null).length };
 }
-async function getWeather(farm, forceRefresh = false) {
+async function fetchWeatherData(farm, forceRefresh = false) {
   let coords = null;
   let cacheKey = '';
   try {
@@ -399,6 +402,30 @@ async function getWeather(farm, forceRefresh = false) {
   } catch (error) {
     return { available: false, location: farm?.village || farm?.district || 'Selected farm', coordinates: coords, source: 'Live weather unavailable', model: null, modelTime: null, retrievedAt: new Date().toISOString(), isDemo: false, current: { temp: null, feels: null, condition: 'Unavailable', description: 'Live forecast unavailable', humidity: null, rain: null, wind: null, icon: '—' }, forecasts: [], forecastDaily: [], seasonal: { available: false, horizonDays: 0, daily: [], periods: [], source: 'Unavailable', confidence: 'Unavailable', confidenceNote: 'No seasonal model data was retrieved. Do not infer rainfall or irrigation requirements from missing data.', summary: 'Seasonal forecast unavailable.' }, advisory: 'Live weather could not be retrieved for the selected coordinates. No sample weather values are shown. Check the farm pin and internet connection, then refresh.', error: safeText(error.message, 180) };
   }
+}
+// Share concurrent requests and keep the last verified forecast visible during temporary provider outages.
+async function getWeather(farm, forceRefresh = false) {
+  const locationKey = farm?.latitude != null && farm?.longitude != null
+    ? `${Number(farm.latitude).toFixed(3)},${Number(farm.longitude).toFixed(3)}`
+    : `${safeText(farm?.village || farm?.district || DEFAULT_LOCATION.village, 80).toLowerCase()},${safeText(farm?.state || DEFAULT_LOCATION.state, 80).toLowerCase()}`;
+  const cached = weatherCache.get(locationKey);
+  const now = Date.now();
+  if (!forceRefresh && cached && now - cached.savedAt < WEATHER_CACHE_MS) return cached.value;
+  if ((weatherRateLimitedUntil.get(locationKey) || 0) > now && cached) {
+    return { ...cached.value, isStale: true, advisory: cached.value.advisory + ' Showing the last successful forecast because the weather provider is temporarily rate-limiting requests.' };
+  }
+  if (weatherInFlight.has(locationKey)) return weatherInFlight.get(locationKey);
+  const request = (async () => {
+    const result = await fetchWeatherData(farm, forceRefresh);
+    if (!result.available && /HTTP 429|Too Many Requests/i.test(String(result.error || ''))) {
+      weatherRateLimitedUntil.set(locationKey, Date.now() + WEATHER_RATE_LIMIT_COOLDOWN_MS);
+      if (cached) return { ...cached.value, isStale: true, advisory: cached.value.advisory + ' Showing the last successful forecast because the weather provider is temporarily rate-limiting requests.', providerWarning: 'Weather provider rate limit; last successful data shown.' };
+    }
+    return result;
+  })();
+  weatherInFlight.set(locationKey, request);
+  try { return await request; }
+  finally { if (weatherInFlight.get(locationKey) === request) weatherInFlight.delete(locationKey); }
 }
 async function geocodeLocationName(query) {
   const q = safeText(query, 120);
