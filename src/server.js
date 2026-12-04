@@ -534,11 +534,18 @@ async function handleApi(req, res, url, body) {
   }
 
   if (method === 'GET' && pathname === '/api/dashboard') {
-    const farm = farmFor(user.id); const weather = await getWeather(farm);
-    let recommendations = recommendationRows(user.id);
-    const latest = get('SELECT created_at FROM recommendations WHERE user_id=? ORDER BY id DESC LIMIT 1', [user.id]);
-    const isStale = !latest || (Date.now() - new Date(latest.created_at.replace(' ', 'T') + (latest.created_at.includes('Z') ? '' : 'Z')).getTime()) > 6 * 3600000;
-    if (!recommendations.length || isStale) recommendations = saveRecommendations(user.id, farm?.id, { soil_type: farm?.soil_type || 'unknown', irrigation: farm?.irrigation_type || 'unknown', soil_ph: farm?.soil_ph, season: currentSeasonIndia(), location: farm?.district || DEFAULT_LOCATION.district }, weather);
+    const farm = farmFor(user.id);
+    const weather = await getWeather(farm);
+    let recommendations = [];
+    try {
+      recommendations = recommendationRows(user.id);
+      const latest = get('SELECT created_at FROM recommendations WHERE user_id=? ORDER BY id DESC LIMIT 1', [user.id]);
+      const isStale = !latest || (Date.now() - new Date(latest.created_at.replace(' ', 'T') + (latest.created_at.includes('Z') ? '' : 'Z')).getTime()) > 6 * 3600000;
+      if (!recommendations.length || isStale) recommendations = saveRecommendations(user.id, farm?.id, { soil_type: farm?.soil_type || 'unknown', irrigation: farm?.irrigation_type || 'unknown', soil_ph: farm?.soil_ph, season: currentSeasonIndia(), location: farm?.district || DEFAULT_LOCATION.district }, weather);
+    } catch (error) {
+      console.warn('Dashboard crop recommendation refresh failed:', error.message);
+      try { recommendations = recommendationRows(user.id); } catch (_) { recommendations = []; }
+    }
     const notifications = all('SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT 4', [user.id]);
     const unreadCount = Number(get('SELECT COUNT(*) AS count FROM notifications WHERE user_id=? AND is_read=0', [user.id]).count);
     const climate = await climateData();
@@ -610,7 +617,20 @@ async function handleApi(req, res, url, body) {
   }
   if (method === 'GET' && pathname === '/api/crop-plans') {
     const plans=all("SELECT p.*,c.name AS crop_name,c.local_name,c.icon,c.duration_days FROM crop_plans p JOIN crops c ON c.id=p.crop_id WHERE p.user_id=? ORDER BY CASE p.status WHEN 'active' THEN 0 ELSE 1 END,p.created_at DESC",[user.id]);
-    return sendJson(res,200,{plans:plans.map(p=>({...p,tasks:all('SELECT * FROM crop_plan_tasks WHERE plan_id=? ORDER BY due_date,id',[p.id])}))});
+    return sendJson(res,200,{plans:plans.map(p=>({...p,tasks:all('SELECT * FROM crop_plan_tasks WHERE plan_id=? ORDER BY due_date,id',[p.id]),dailyLogs:all('SELECT * FROM crop_daily_logs WHERE plan_id=? ORDER BY log_date DESC,id DESC LIMIT 45',[p.id])}))});
+  }
+  match=pathname.match(/^\/api\/crop-plans\/(\d+)\/logs$/);
+  if(method==='POST'&&match){
+    if(!needWrite())return;
+    const plan=get('SELECT p.id FROM crop_plans p WHERE p.id=? AND p.user_id=?',[Number(match[1]),user.id]);
+    if(!plan)return sendError(res,404,'Crop plan not found.');
+    const logDate=safeText(body.log_date,10);
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(logDate)||Number.isNaN(Date.parse(logDate+'T00:00:00Z')))return sendError(res,400,'Choose a valid observation date.');
+    const stage=safeText(body.growth_stage,80),condition=safeText(body.plant_condition,80),moisture=safeText(body.soil_moisture,40),notes=safeText(body.notes,1200);
+    const rainfall=clampNumber(body.rainfall_mm,0,1000);
+    run(\`INSERT INTO crop_daily_logs(plan_id,log_date,growth_stage,plant_condition,soil_moisture,rainfall_mm,notes)
+      VALUES(?,?,?,?,?,?,?) ON CONFLICT(plan_id,log_date) DO UPDATE SET growth_stage=excluded.growth_stage,plant_condition=excluded.plant_condition,soil_moisture=excluded.soil_moisture,rainfall_mm=excluded.rainfall_mm,notes=excluded.notes,updated_at=CURRENT_TIMESTAMP\`,[plan.id,logDate,stage||null,condition||null,moisture||null,rainfall,notes||null]);
+    return sendJson(res,200,{success:true,log:get('SELECT * FROM crop_daily_logs WHERE plan_id=? AND log_date=?',[plan.id,logDate])});
   }
   match=pathname.match(/^\/api\/crop-plans\/(\d+)\/start$/);
   if(method==='POST'&&match){
