@@ -1,0 +1,698 @@
+'use strict';
+
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+// Load a local .env file without adding a runtime dependency.
+const ENV_FILE = path.resolve(__dirname, '..', '.env');
+if (fs.existsSync(ENV_FILE)) {
+  for (const line of fs.readFileSync(ENV_FILE, 'utf8').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const index = trimmed.indexOf('=');
+    if (index < 1) continue;
+    const key = trimmed.slice(0, index).trim();
+    let value = trimmed.slice(index + 1).trim();
+    if ((value.startsWith('\"') && value.endsWith('\"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
+    if (process.env[key] === undefined) process.env[key] = value;
+  }
+}
+
+const { initializeDatabase, closeDatabase, all, get, run, transaction, passwordHash, DB_FILE } = require('./db');
+let webPush = null;
+try { webPush = require('web-push'); } catch (_) { /* Optional until npm install completes. */ }
+if (webPush && process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
+  try { webPush.setVapidDetails(process.env.VAPID_SUBJECT || 'mailto:hello@plantpulse.in', process.env.VAPID_PUBLIC_KEY, process.env.VAPID_PRIVATE_KEY); }
+  catch (error) { console.warn('PlantPulse push is disabled: invalid VAPID configuration.', error.message); webPush = null; }
+}
+
+const ROOT = path.resolve(__dirname, '..');
+const PUBLIC_DIR = path.join(ROOT, 'public');
+const PORT = Number(process.env.PORT || 3000);
+const COOKIE_NAME = 'plantpulse_session';
+const SESSION_TTL = 60 * 60 * 24 * 14;
+const APP_SECRET = process.env.APP_SECRET || 'development-only-change-this-secret-before-deploying';
+if (process.env.NODE_ENV === 'production' && (!process.env.APP_SECRET || APP_SECRET.length < 32 || APP_SECRET.startsWith('development-only'))) {
+  throw new Error('Set a unique APP_SECRET (at least 32 characters) before production deployment.');
+}
+const DEFAULT_LOCATION = { state: process.env.DEFAULT_STATE || 'Telangana', district: process.env.DEFAULT_DISTRICT || 'Warangal', village: process.env.DEFAULT_VILLAGE || 'Warangal', latitude: 17.9689, longitude: 79.5941 };
+const weatherCache = new Map();
+const WEATHER_CACHE_MS = 25 * 60 * 1000;
+const SEASONAL_DAYS = 120;
+const loginAttempts = new Map();
+
+function safeText(value, max = 160) { return String(value ?? '').trim().slice(0, max); }
+function validEmail(email) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email); }
+function clampNumber(value, min, max, fallback = null) { if (value === null || value === undefined || value === '') return fallback; const n = Number(value); return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback; }
+function sendJson(res, status, payload, headers = {}) {
+  const body = Buffer.from(JSON.stringify(payload));
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': body.length, 'Cache-Control': 'no-store', ...headers });
+  res.end(body);
+}
+function sendError(res, status, message) { sendJson(res, status, { error: message }); }
+function cookieValue(header, name) {
+  for (const part of String(header || '').split(';')) {
+    const index = part.indexOf('=');
+    if (index >= 0 && part.slice(0, index).trim() === name) {
+      try { return decodeURIComponent(part.slice(index + 1).trim()); } catch { return null; }
+    }
+  }
+  return null;
+}
+function makeSession(payload) {
+  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const signature = crypto.createHmac('sha256', APP_SECRET).update(encoded).digest('base64url');
+  return `${encoded}.${signature}`;
+}
+function readSession(token) {
+  if (!token || typeof token !== 'string') return null;
+  const [encoded, signature, extra] = token.split('.');
+  if (!encoded || !signature || extra) return null;
+  const expected = crypto.createHmac('sha256', APP_SECRET).update(encoded).digest();
+  let supplied;
+  try { supplied = Buffer.from(signature, 'base64url'); } catch { return null; }
+  if (expected.length !== supplied.length || !crypto.timingSafeEqual(expected, supplied)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    if (!payload.uid || !payload.exp || payload.exp < Math.floor(Date.now() / 1000)) return null;
+    return payload;
+  } catch { return null; }
+}
+function sessionCookie(res, userId) {
+  const csrf = crypto.randomBytes(24).toString('hex');
+  const token = makeSession({ uid: userId, csrf, exp: Math.floor(Date.now() / 1000) + SESSION_TTL });
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `${COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_TTL}${secure}`);
+  return csrf;
+}
+function clearCookie(res) {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`);
+}
+function getRequestUser(req) {
+  const session = readSession(cookieValue(req.headers.cookie, COOKIE_NAME));
+  const user = session ? get('SELECT id,name,email,language,created_at FROM users WHERE id=?', [session.uid]) : null;
+  return { session, user };
+}
+function ensureAuth(res, user) { if (!user) { sendError(res, 401, 'Please sign in to continue.'); return false; } return true; }
+function ensureCsrf(req, res, session) {
+  const sent = req.headers['x-csrf-token'];
+  if (!session || !sent || sent !== session.csrf) { sendError(res, 403, 'Your session could not be verified. Refresh the page and try again.'); return false; }
+  return true;
+}
+async function readBody(req) {
+  const chunks = []; let length = 0;
+  for await (const chunk of req) {
+    length += chunk.length;
+    if (length > 1024 * 1024) throw Object.assign(new Error('Request body is too large.'), { status: 413 });
+    chunks.push(chunk);
+  }
+  if (!chunks.length) return {};
+  const raw = Buffer.concat(chunks).toString('utf8');
+  const contentType = String(req.headers['content-type'] || '');
+  if (contentType.includes('application/json')) {
+    try { return JSON.parse(raw); } catch { throw Object.assign(new Error('Invalid JSON request body.'), { status: 400 }); }
+  }
+  if (contentType.includes('application/x-www-form-urlencoded')) return Object.fromEntries(new URLSearchParams(raw));
+  return {};
+}
+function farmFor(userId) { return get('SELECT * FROM farms WHERE user_id=?', [userId]); }
+function cropFor(id) { return get('SELECT * FROM crops WHERE id=?', [id]); }
+function recommendationRows(userId) {
+  const latest = get('SELECT batch_key,created_at FROM recommendations WHERE user_id=? ORDER BY id DESC LIMIT 1', [userId]);
+  if (!latest) return [];
+  const savedIds = new Set(all('SELECT crop_id FROM saved_crops WHERE user_id=?', [userId]).map((row) => Number(row.crop_id)));
+  return all(`SELECT r.id AS recommendation_id,r.suitability_score,r.risk_level,r.reason,r.created_at,r.advisory_json,
+    c.id,c.name,c.local_name,c.icon,c.season,c.water_need,c.duration_days,c.temp_range,c.preferred_soil,c.description,c.guidance,c.image_url
+    FROM recommendations r JOIN crops c ON c.id=r.crop_id WHERE r.user_id=? AND ((? IS NOT NULL AND r.batch_key=?) OR (? IS NULL AND r.created_at=?)) ORDER BY r.suitability_score DESC`, [userId, latest.batch_key, latest.batch_key, latest.batch_key, latest.created_at])
+    .map((row) => {
+      let advisory = {};
+      try { advisory = row.advisory_json ? JSON.parse(row.advisory_json) : {}; } catch (_) {}
+      return { ...row, advisory, saved: savedIds.has(Number(row.id)) };
+    });
+}
+function currentSeasonIndia(date = new Date()) {
+  const month = date.getMonth() + 1;
+  if (month >= 6 && month <= 10) return 'Kharif';
+  if (month >= 11 || month <= 2) return 'Rabi';
+  return 'Zaid';
+}
+function cropWaterProfile(crop) {
+  const key = String(crop.name || '').toLowerCase();
+  const profiles = {
+    'green gram': { kc: 0.76, demand: 300, stages: ['Establishment', 'Branching', 'Flowering', 'Pod filling', 'Maturity'] },
+    sorghum: { kc: 0.78, demand: 360, stages: ['Establishment', 'Vegetative', 'Booting / flowering', 'Grain filling', 'Maturity'] },
+    cotton: { kc: 0.86, demand: 560, stages: ['Establishment', 'Vegetative', 'Squaring', 'Flowering / boll formation', 'Boll opening'] },
+    rice: { kc: 1.08, demand: 1150, stages: ['Nursery / establishment', 'Tillering', 'Panicle initiation', 'Flowering / grain filling', 'Maturity'] },
+    maize: { kc: 0.92, demand: 520, stages: ['Establishment', 'Vegetative', 'Tasseling / silking', 'Grain filling', 'Maturity'] },
+    groundnut: { kc: 0.82, demand: 470, stages: ['Establishment', 'Vegetative', 'Flowering', 'Pegging / pod filling', 'Maturity'] },
+    chickpea: { kc: 0.78, demand: 340, stages: ['Establishment', 'Branching', 'Flowering', 'Pod filling', 'Maturity'] },
+    'red gram': { kc: 0.82, demand: 540, stages: ['Establishment', 'Branching', 'Flowering', 'Pod filling', 'Maturity'] }
+  };
+  return profiles[key] || { kc: 0.82, demand: 430, stages: ['Establishment', 'Vegetative', 'Flowering', 'Grain / pod filling', 'Maturity'] };
+}
+function stageTimeline(duration, labels) {
+  const ranges = [[0,.12],[.12,.42],[.42,.65],[.65,.88],[.88,1]];
+  return labels.map((label, index) => ({ stage: label, fromDay: Math.max(1, Math.round(ranges[index][0] * duration) + 1), toDay: Math.max(1, Math.round(ranges[index][1] * duration)) }));
+}
+function scoreCrops(input = {}, weather = {}) {
+  const season = safeText(input.season || currentSeasonIndia(), 20).toLowerCase();
+  const soil = safeText(input.soil_type || 'unknown', 30).toLowerCase();
+  const water = safeText(input.irrigation || 'unknown', 20).toLowerCase();
+  const seasonal = weather.seasonal || {};
+  const daily = Array.isArray(seasonal.daily) ? seasonal.daily : [];
+  const forecastDaily = Array.isArray(weather.forecastDaily) ? weather.forecastDaily : [];
+  // Do not manufacture 90–120 day rainfall totals when the seasonal provider is unavailable.
+  const hasSeasonalOutlook = seasonal.available === true && daily.length >= 90;
+  const shortRangeTemps = forecastDaily.map((day) => (Number(day.high) + Number(day.low)) / 2).filter(Number.isFinite);
+  const fallbackTemperature = Number.isFinite(Number(weather.current?.temp))
+    ? Number(weather.current.temp)
+    : (shortRangeTemps.length ? shortRangeTemps.reduce((sum, value) => sum + value, 0) / shortRangeTemps.length : 28);
+  return all('SELECT * FROM crops').map((crop) => {
+    const profile = cropWaterProfile(crop);
+    const cropDuration = Number(crop.duration_days || 110);
+    const evaluationDays = hasSeasonalOutlook
+      ? Math.min(cropDuration, daily.length, SEASONAL_DAYS)
+      : Math.min(cropDuration, Math.max(1, forecastDaily.length || 1));
+    const cycle = hasSeasonalOutlook ? daily.slice(0, evaluationDays) : [];
+    const cycleRain = hasSeasonalOutlook ? cycle.reduce((sum, day) => sum + Number(day.rain || 0), 0) : null;
+    const et0 = hasSeasonalOutlook ? cycle.reduce((sum, day) => sum + Number(day.et0 || 0), 0) : null;
+    const meanTemp = cycle.length
+      ? cycle.reduce((sum, day) => sum + Number(day.temp || 0), 0) / cycle.length
+      : fallbackTemperature;
+    const meanHumidity = cycle.length
+      ? cycle.reduce((sum, day) => sum + Number(day.humidity || 0), 0) / cycle.length
+      : Number(weather.current?.humidity ?? 60);
+    const cropDemand = hasSeasonalOutlook && et0 > 0
+      ? et0 * profile.kc
+      : profile.demand * evaluationDays / Math.max(1, cropDuration);
+    const effectiveRain = hasSeasonalOutlook ? cycleRain * 0.68 : null;
+    const irrigationGap = hasSeasonalOutlook ? Math.max(0, cropDemand - effectiveRain) : null;
+    const gapRatio = hasSeasonalOutlook && cropDemand > 0 ? Math.min(1, irrigationGap / cropDemand) : 0.5;
+    let score = 55;
+    const seasonMatch = String(crop.season || '').toLowerCase().includes(season);
+    score += seasonMatch ? 12 : -9;
+    const rangeMatch = String(crop.temp_range || '').match(/(\d+(?:\.\d+)?)\s*[–-]\s*(\d+(?:\.\d+)?)/);
+    if (rangeMatch) {
+      const min = Number(rangeMatch[1]), max = Number(rangeMatch[2]);
+      if (meanTemp >= min && meanTemp <= max) score += 10;
+      else if (meanTemp < min - 4 || meanTemp > max + 4) score -= 8;
+      else score -= 3;
+    }
+    if (hasSeasonalOutlook) score += (1 - gapRatio) * 14;
+    if (water === 'rainfed') score += (Number(crop.drought_tolerance || 1) - 2) * 3;
+    if (water === 'limited') score += (Number(crop.water_flexibility || 1) - 2) * 2;
+    if (water === 'good') score += crop.water_need === 'High' ? 6 : 2;
+    if (soil !== 'unknown') {
+      const preferred = String(crop.preferred_soil || '').toLowerCase();
+      if (preferred.includes(soil)) score += 5;
+      else if (soil === 'clay' && crop.name === 'Rice') score += 4;
+      else score -= 2;
+    }
+    if (input.soil_ph != null) {
+      const ph = Number(input.soil_ph);
+      if (ph >= 5.5 && ph <= 7.5) score += 3;
+      else if (ph < 5 || ph > 8) score -= 3;
+    }
+    const dryDays = hasSeasonalOutlook ? cycle.filter((day) => Number(day.rain || 0) < 1).length : null;
+    if (hasSeasonalOutlook && cycle.length && dryDays / cycle.length > .72 && water === 'rainfed') score -= 5;
+    const cycleCovered = hasSeasonalOutlook && cropDuration <= seasonal.horizonDays;
+    if (cropDuration > 120) score -= cropDuration > 150 ? 14 : 8;
+    else if (cropDuration >= 90 && cropDuration <= 120) score += 4;
+    score = Math.round(Math.max(25, Math.min(96, score)));
+    const risk = hasSeasonalOutlook
+      ? (score >= 79 && gapRatio < .42 ? 'Low' : score >= 64 && gapRatio < .65 ? 'Moderate' : 'High')
+      : 'Review';
+    const irrigationLevel = hasSeasonalOutlook
+      ? (irrigationGap < cropDemand * .18 ? 'Lower' : irrigationGap < cropDemand * .48 ? 'Supplemental' : 'Higher')
+      : 'Review';
+    let irrigationAdvice;
+    if (!hasSeasonalOutlook) irrigationAdvice = 'A reliable 90–120 day rainfall outlook is not available right now. Do not infer crop-period water needs from today’s weather alone. Check local rainfall updates, field soil moisture and dependable irrigation access, then review this plan when seasonal data is available.';
+    else if (irrigationLevel === 'Lower') irrigationAdvice = 'Seasonal rainfall outlook may cover a larger share of crop water demand. Check soil moisture before irrigating; avoid unnecessary watering.';
+    else if (irrigationLevel === 'Supplemental') irrigationAdvice = 'Plan supplemental irrigation around flowering and grain or pod formation. Use soil-moisture checks and avoid fixed calendar watering.';
+    else irrigationAdvice = 'The outlook indicates a larger rainfall-to-water-demand gap. Choose this crop only if a dependable irrigation source is available.';
+    const stages = stageTimeline(cropDuration, profile.stages).map((stage) => ({ ...stage, irrigationFocus: /flower|tassel|silk|pod filling|grain filling|boll|panicle|pegging|booting/i.test(stage.stage) }));
+    const reasonParts = [];
+    reasonParts.push(seasonMatch ? `The crop's listed season aligns with the current ${season} window.` : `Its listed season does not strongly align with the current ${season} window.`);
+    if (hasSeasonalOutlook) reasonParts.push(`The ${evaluationDays}-day seasonal outlook suggests about ${Math.round(cycleRain)} mm rainfall across the assessed crop period.`);
+    else reasonParts.push('A full 90–120 day seasonal rainfall outlook is unavailable; this ranking uses crop-season fit, current/short-range weather and crop catalogue information only.');
+    if (!cycleCovered) reasonParts.push(`Only ${hasSeasonalOutlook ? evaluationDays : 'short-range weather'} is assessed for this ${cropDuration}-day crop cycle; review longer-cycle risks locally.`);
+    if (hasSeasonalOutlook) reasonParts.push(`Estimated supplemental water need is ${Math.round(irrigationGap)} mm before field-level efficiency adjustments.`);
+    if (soil !== 'unknown') reasonParts.push(`Your optional ${soil} soil information was included.`);
+    const advisory = {
+      planningScore: score,
+      risk,
+      cropDurationDays: cropDuration,
+      assessedDays: evaluationDays,
+      fullCycleCovered: cycleCovered,
+      forecastHorizonDays: seasonal.horizonDays || 0,
+      outlookType: hasSeasonalOutlook ? 'seasonal-ensemble' : (weather.isDemo ? 'sample-weather-only' : 'short-range-only'),
+      expectedRainfallMm: hasSeasonalOutlook ? Math.round(cycleRain) : null,
+      estimatedCropWaterDemandMm: Math.round(cropDemand),
+      estimatedEffectiveRainMm: hasSeasonalOutlook ? Math.round(effectiveRain) : null,
+      estimatedSupplementalIrrigationMm: hasSeasonalOutlook ? Math.round(irrigationGap) : null,
+      estimatedSupplementalLitresPerAcre: hasSeasonalOutlook ? Math.round(irrigationGap * 4046.86) : null,
+      irrigationLevel,
+      irrigationAdvice,
+      meanTemperatureC: Number(meanTemp.toFixed(1)),
+      meanHumidityPct: Math.round(meanHumidity),
+      dryDays,
+      stages,
+      confidence: hasSeasonalOutlook ? (evaluationDays <= 46 ? 'Moderate' : 'Seasonal outlook — lower confidence') : 'Limited — seasonal outlook unavailable',
+      confidenceNote: hasSeasonalOutlook
+        ? `${cycleCovered ? 'The available seasonal window covers this listed crop duration.' : `Only ${evaluationDays} days of this ${cropDuration}-day crop cycle are assessed; the full crop cycle is not covered.`} The outlook is ensemble model guidance, not a day-by-day guarantee. Confirm variety, sowing date, water access and local agronomy before planting.`
+        : 'A validated 90–120 day local seasonal rainfall outlook is unavailable. The crop ranking is provisional and no crop-period irrigation gap has been calculated. Refresh when the seasonal provider is reachable and confirm with local agricultural guidance.'
+    };
+    return { crop, score, risk, reason: reasonParts.join(' '), advisory };
+  }).sort((a, b) => b.score - a.score);
+}
+function saveRecommendations(userId, farmId, input, weather = {}) {
+  const scored = scoreCrops(input, weather);
+  const batchKey = crypto.randomUUID();
+  transaction(() => {
+    for (const item of scored) run(`INSERT INTO recommendations(user_id,farm_id,crop_id,suitability_score,risk_level,reason,inputs_json,model_version,batch_key,advisory_json)
+      VALUES(?,?,?,?,?,?,?,'location-seasonal-advisory-v2',?,?)`, [userId, farmId || null, item.crop.id, item.score, item.risk, item.reason, JSON.stringify(input), batchKey, JSON.stringify(item.advisory)]);
+  });
+  return recommendationRows(userId);
+}
+function demoWeather(farm) {
+  const base = new Date();
+  const forecasts = Array.from({ length: 5 }, (_, i) => {
+    const date = new Date(base.getTime() + i * 86400000).toISOString().slice(0, 10);
+    return { day: i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : new Date(`${date}T12:00:00`).toLocaleDateString('en-IN', { weekday: 'long' }), date, icon: ['⛅', '🌤️', '☀️', '⛅', '🌦️'][i], condition: ['Partly cloudy', 'Mostly sunny', 'Sunny', 'Cloud intervals', 'Light showers'][i], high: [29, 30, 31, 29, 28][i], low: [19, 20, 21, 20, 19][i], rain: [10, 5, 0, 15, 35][i] };
+  });
+  return { location: farm?.district || DEFAULT_LOCATION.district, source: 'Sample weather (live feed unavailable)', isDemo: true, current: { temp: 27, feels: 28, condition: 'Partly cloudy', description: 'Sample local conditions', humidity: 62, rain: 0, wind: 9, icon: '⛅' }, forecasts, forecastDaily: [], seasonal: { available: false, horizonDays: 0, daily: [], periods: [], source: 'No live seasonal feed', confidence: 'Unavailable', summary: 'Long-range seasonal outlook is temporarily unavailable. Crop ranking will use the location, crop season and conservative water screening.' }, advisory: 'Live weather data could not be reached. The displayed current conditions are sample values, not live observations.' };
+}
+function weatherCodeInfo(code) {
+  const n = Number(code);
+  if (n === 0) return { condition: 'Clear sky', icon: '☀️' };
+  if ([1,2].includes(n)) return { condition: 'Partly cloudy', icon: '🌤️' };
+  if (n === 3) return { condition: 'Overcast', icon: '☁️' };
+  if ([45,48].includes(n)) return { condition: 'Fog', icon: '🌫️' };
+  if ([51,53,55,56,57].includes(n)) return { condition: 'Drizzle', icon: '🌦️' };
+  if ([61,63,65,66,67,80,81,82].includes(n)) return { condition: 'Rain showers', icon: '🌧️' };
+  if ([71,73,75,77,85,86].includes(n)) return { condition: 'Snow', icon: '🌨️' };
+  if ([95,96,99].includes(n)) return { condition: 'Thunderstorm', icon: '⛈️' };
+  return { condition: 'Variable conditions', icon: '🌤️' };
+}
+async function fetchJson(url, timeout = 10000) {
+  const response = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': 'PlantPulse/2.0' }, signal: AbortSignal.timeout(timeout) });
+  if (!response.ok) throw new Error(`Weather provider returned HTTP ${response.status}`);
+  return response.json();
+}
+async function resolveFarmCoordinates(farm) {
+  if (farm?.latitude != null && farm?.longitude != null && Number.isFinite(Number(farm.latitude)) && Number.isFinite(Number(farm.longitude))) return { latitude: Number(farm.latitude), longitude: Number(farm.longitude) };
+  const location = `${farm?.village || farm?.district || DEFAULT_LOCATION.village}, ${farm?.district || DEFAULT_LOCATION.district}, ${farm?.state || DEFAULT_LOCATION.state}, India`;
+  try {
+    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(location)}&count=1&language=en&format=json`;
+    const data = await fetchJson(url, 7000);
+    if (data.results?.[0]) return { latitude: data.results[0].latitude, longitude: data.results[0].longitude, name: data.results[0].name };
+  } catch (_) {}
+  return { latitude: DEFAULT_LOCATION.latitude, longitude: DEFAULT_LOCATION.longitude, name: DEFAULT_LOCATION.district };
+}
+function summarizeSeasonal(daily) {
+  const windows = [0,30,60,90].map((start, index) => {
+    const rows = daily.slice(start, start + 30);
+    if (!rows.length) return null;
+    const sum = key => rows.reduce((total, row) => total + Number(row[key] || 0), 0);
+    return { label: `${start + 1}–${start + rows.length} days`, days: rows.length, rainfallMm: Math.round(sum('rain')), meanTemperatureC: Number((sum('temp') / rows.length).toFixed(1)), et0Mm: Math.round(sum('et0')) };
+  }).filter(Boolean);
+  const total = key => daily.reduce((sum, row) => sum + Number(row[key] || 0), 0);
+  return { periods: windows, totalRainfallMm: Math.round(total('rain')), totalEt0Mm: Math.round(total('et0')), averageTemperatureC: daily.length ? Number((total('temp') / daily.length).toFixed(1)) : null, dailyCount: daily.length };
+}
+async function getWeather(farm) {
+  const coords = await resolveFarmCoordinates(farm);
+  const cacheKey = `${coords.latitude.toFixed(3)},${coords.longitude.toFixed(3)}`;
+  const cached = weatherCache.get(cacheKey);
+  if (cached && Date.now() - cached.savedAt < WEATHER_CACHE_MS) return cached.value;
+  const forecastUrl = new URL('https://api.open-meteo.com/v1/forecast');
+  forecastUrl.search = new URLSearchParams({ latitude: String(coords.latitude), longitude: String(coords.longitude), current: 'temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m', daily: 'temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,weather_code', forecast_days: '16', timezone: 'Asia/Kolkata' }).toString();
+  const seasonalUrl = new URL('https://seasonal-api.open-meteo.com/v1/seasonal');
+  seasonalUrl.search = new URLSearchParams({ latitude: String(coords.latitude), longitude: String(coords.longitude), hourly: 'temperature_2m,relative_humidity_2m,precipitation,et0_fao_evapotranspiration', forecast_days: String(SEASONAL_DAYS), models: 'ecmwf_seasonal_ensemble_mean_seamless', timezone: 'Asia/Kolkata', cell_selection: 'land' }).toString();
+  try {
+    const [forecastResult, seasonalResult] = await Promise.allSettled([fetchJson(forecastUrl.toString(), 10000), fetchJson(seasonalUrl.toString(), 16000)]);
+    if (forecastResult.status !== 'fulfilled') throw forecastResult.reason;
+    const data = forecastResult.value;
+    const current = data.current || {};
+    const currentInfo = weatherCodeInfo(current.weather_code);
+    const forecastDaily = (data.daily?.time || []).map((date, i) => {
+      const info = weatherCodeInfo(data.daily.weather_code?.[i]);
+      return { date, day: i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : new Date(`${date}T12:00:00`).toLocaleDateString('en-IN', { weekday: 'short' }), icon: info.icon, condition: info.condition, high: data.daily.temperature_2m_max?.[i], low: data.daily.temperature_2m_min?.[i], rain: data.daily.precipitation_probability_max?.[i] ?? null, rainfallMm: data.daily.precipitation_sum?.[i] ?? null };
+    });
+    let seasonal = { available: false, horizonDays: 0, daily: [], periods: [], source: 'Open-Meteo seasonal forecast unavailable', confidence: 'Unavailable', summary: 'A 120-day seasonal model outlook could not be loaded. The crop ranking uses current weather and location-based crop information only.' };
+    if (seasonalResult.status === 'fulfilled') {
+      // The Seasonal API exposes these fields at 6-hourly resolution. Aggregate them
+      // locally into India-local calendar days; unsupported daily aggregations would
+      // make the provider reject the entire request.
+      const raw = seasonalResult.value;
+      const times = raw.hourly?.time || [];
+      const buckets = new Map();
+      for (let i = 0; i < times.length; i += 1) {
+        const date = String(times[i]).slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+        const bucket = buckets.get(date) || { date, tempSum: 0, humiditySum: 0, rain: 0, et0: 0, tempCount: 0, humidityCount: 0 };
+        const valueAt = (series) => series?.[i] == null ? NaN : Number(series[i]);
+        const temp = valueAt(raw.hourly.temperature_2m);
+        const humidity = valueAt(raw.hourly.relative_humidity_2m);
+        const rain = valueAt(raw.hourly.precipitation);
+        const et0 = valueAt(raw.hourly.et0_fao_evapotranspiration);
+        if (Number.isFinite(temp)) { bucket.tempSum += temp; bucket.tempCount += 1; }
+        if (Number.isFinite(humidity)) { bucket.humiditySum += humidity; bucket.humidityCount += 1; }
+        if (Number.isFinite(rain)) bucket.rain += rain;
+        if (Number.isFinite(et0)) bucket.et0 += et0;
+        buckets.set(date, bucket);
+      }
+      const daily = [...buckets.values()].sort((a, b) => a.date.localeCompare(b.date)).map((day) => ({
+        date: day.date,
+        temp: day.tempCount ? day.tempSum / day.tempCount : 0,
+        rain: day.rain,
+        humidity: day.humidityCount ? day.humiditySum / day.humidityCount : 0,
+        et0: day.et0
+      }));
+      const totals = summarizeSeasonal(daily);
+      seasonal = { available: daily.length >= 90, horizonDays: daily.length, daily, ...totals, source: 'Open-Meteo Seasonal Forecast · ECMWF ensemble mean', model: 'ECMWF Seasonal Seamless (EC46 + SEAS5)', confidence: daily.length >= 90 ? 'Ensemble outlook — uncertainty rises with lead time' : 'Partial seasonal outlook', confidenceNote: 'Model guidance represents regional patterns at about 36 km resolution, not a farm-level guarantee. The first 46 days use sub-seasonal guidance; later periods rely on seasonal model output.', summary: `The ensemble outlook covers ${daily.length} days. It indicates broad temperature and rainfall patterns for planning, not exact daily rain events.` };
+    }
+    const result = { location: farm?.village || farm?.district || coords.name || DEFAULT_LOCATION.district, coordinates: coords, source: 'Open-Meteo live weather', isDemo: false, current: { temp: Math.round(Number(current.temperature_2m || 0)), feels: Math.round(Number(current.apparent_temperature || current.temperature_2m || 0)), condition: currentInfo.condition, description: currentInfo.condition, humidity: Math.round(Number(current.relative_humidity_2m || 0)), rain: Number(current.precipitation || 0), wind: Math.round(Number(current.wind_speed_10m || 0)), icon: currentInfo.icon }, forecasts: forecastDaily.slice(0,5), forecastDaily, seasonal, advisory: 'Current conditions and the next 16 days are short-range forecast data. The 90–120 day view is an ECMWF seasonal ensemble outlook; use it for broad risk planning, not exact irrigation dates.' };
+    weatherCache.set(cacheKey, { savedAt: Date.now(), value: result });
+    return result;
+  } catch (error) {
+    const fallback = demoWeather(farm);
+    fallback.seasonal.summary = `Live forecast unavailable (${safeText(error.message, 120)}). Sample values are shown only as a layout preview; do not use them for field decisions.`;
+    weatherCache.set(cacheKey, { savedAt: Date.now(), value: fallback });
+    return fallback;
+  }
+}
+async function geocodeLocationName(query) {
+  const q = safeText(query, 120);
+  if (q.length < 2) return null;
+  const parts = q.split(',').map((part) => part.trim()).filter(Boolean);
+  const candidates = [...new Set([parts[0], q])];
+  for (const candidate of candidates) {
+    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(candidate)}&count=12&language=en&format=json`;
+    const data = await fetchJson(url, 7000);
+    const indian = (data.results || []).filter((item) => !item.country_code || item.country_code === 'IN');
+    if (!indian.length) continue;
+    const normalize = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const wanted = parts.slice(1).map(normalize).filter(Boolean);
+    const ranked = indian.map((item) => {
+      const admin = [item.admin1, item.admin2, item.admin3].map(normalize);
+      const score = wanted.reduce((total, part) => total + (admin.some((value) => value.includes(part) || part.includes(value)) ? 2 : 0), 0);
+      return { item, score };
+    }).sort((a, b) => b.score - a.score);
+    const match = ranked[0]?.item;
+    if (match) return { latitude: Number(match.latitude), longitude: Number(match.longitude), name: match.name, admin1: match.admin1 || '', admin2: match.admin2 || '' };
+  }
+  return null;
+}
+async function searchLocations(query) {
+  const q = safeText(query, 100);
+  if (q.length < 2) return { results: [] };
+  const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=8&language=en&format=json`;
+  const data = await fetchJson(url, 7000);
+  return { results: (data.results || []).filter((item) => !item.country_code || item.country_code === 'IN').map((item) => ({ name: item.name, admin1: item.admin1 || '', admin2: item.admin2 || '', country: item.country || 'India', latitude: item.latitude, longitude: item.longitude, label: [item.name, item.admin2, item.admin1].filter(Boolean).join(', ') })) };
+}
+function notify(userId, type, severity, title, message, url = '/#/notifications') {
+  const result = run('INSERT INTO notifications(user_id,type,severity,title,message) VALUES(?,?,?,?,?)', [userId, type, severity, title, message]);
+  sendPushToUser(userId, title, message, url).catch(() => {});
+  return result;
+}
+async function sendPushToUser(userId, title, message, url) {
+  if (!webPush || !process.env.VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY) return;
+  const subscriptions = all('SELECT id,subscription_json FROM push_subscriptions WHERE user_id=?', [userId]);
+  await Promise.all(subscriptions.map(async (item) => {
+    try { await webPush.sendNotification(JSON.parse(item.subscription_json), JSON.stringify({ title, body: message, url })); }
+    catch (error) { if ([404, 410].includes(error.statusCode)) run('DELETE FROM push_subscriptions WHERE id=?', [item.id]); }
+  }));
+}
+function climateData() {
+  const phase = safeText(process.env.ENSO_PHASE || 'Unknown', 30);
+  const valid = ['El Niño', 'El Nino', 'La Niña', 'La Nina', 'Neutral', 'Unknown'];
+  const selected = valid.find((p) => p.toLowerCase() === phase.toLowerCase()) || 'Unknown';
+  const configured = selected !== 'Unknown';
+  const update = get('SELECT * FROM climate_updates ORDER BY id DESC LIMIT 1');
+  return { phase: selected, date: process.env.ENSO_UPDATED_AT || update?.status_date || new Date().toISOString().slice(0, 10), source: process.env.ENSO_SOURCE_URL || update?.source_url || 'https://www.cpc.ncep.noaa.gov/', isDemo: true, summary: safeText(process.env.ENSO_SUMMARY, 800) || (configured ? `The ENSO phase is configured as ${selected}. This is a manually supplied setting, not a live NOAA connection. Regional rainfall impacts vary and should be checked against current local forecasts.` : 'The current ENSO status is not connected to a verified live data feed in this starter project. Do not infer local rainfall from a global climate phase alone.'), risks: [{ title: 'Rainfall variability', level: 'Watch', text: 'Seasonal rainfall can vary substantially within a district.' }, { title: 'Dry spell risk', level: 'Monitor', text: 'Track local rainfall distribution and soil moisture, not only seasonal totals.' }, { title: 'Excess rainfall risk', level: 'Monitor', text: 'Review drainage and short-range rainfall warnings before field operations.' }, { title: 'Heat stress', level: 'Monitor', text: 'Follow local temperature forecasts and protect sensitive crop stages.' }] };
+}
+async function handleApi(req, res, url, body) {
+  const pathname = url.pathname; const method = req.method;
+  const { session, user } = getRequestUser(req);
+  const needAuth = () => ensureAuth(res, user);
+  const needWrite = () => needAuth() && ensureCsrf(req, res, session);
+
+  if (method === 'GET' && pathname === '/api/health') return sendJson(res, 200, { status: 'ok', app: 'PlantPulse', timestamp: new Date().toISOString(), runtime: process.version });
+  if (method === 'GET' && pathname === '/api/public/config') return sendJson(res, 200, { demoAvailable: process.env.NODE_ENV !== 'production' || process.env.SEED_DEMO === 'true' });
+  if (method === 'GET' && pathname === '/api/session') return sendJson(res, 200, user ? { authenticated: true, user, farm: farmFor(user.id), csrf: session.csrf } : { authenticated: false });
+  if (method === 'GET' && pathname === '/api/public/overview') {
+    const latitude = clampNumber(url.searchParams.get('latitude'), -90, 90);
+    const longitude = clampNumber(url.searchParams.get('longitude'), -180, 180);
+    const selectedName = safeText(url.searchParams.get('location') || '', 100);
+    const farm = { ...DEFAULT_LOCATION, state: safeText(url.searchParams.get('state') || DEFAULT_LOCATION.state, 100), district: selectedName || DEFAULT_LOCATION.district, village: selectedName || DEFAULT_LOCATION.village, latitude: latitude ?? DEFAULT_LOCATION.latitude, longitude: longitude ?? DEFAULT_LOCATION.longitude, irrigation_type: 'unknown', soil_type: 'unknown' };
+    const weather = await getWeather(farm);
+    const recommendations = scoreCrops({ season: currentSeasonIndia(), soil_type: 'unknown', irrigation: 'unknown' }, weather).slice(0, 3).map((item) => ({ ...item.crop, score: item.score, suitability_score: item.score, risk_level: item.risk, reason: item.reason, advisory: item.advisory }));
+    return sendJson(res, 200, { farm, weather, recommendations, season: currentSeasonIndia(), updatedAt: new Date().toISOString() });
+  }
+  if (method === 'GET' && pathname === '/api/locations/search') {
+    try { return sendJson(res, 200, await searchLocations(url.searchParams.get('q') || '')); }
+    catch (_) { return sendJson(res, 200, { results: [] }); }
+  }
+  if (method === 'GET' && pathname === '/api/push/config') return sendJson(res, 200, { supported: Boolean(webPush && process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY), publicKey: process.env.VAPID_PUBLIC_KEY || '' });
+
+  if (method === 'POST' && pathname === '/api/auth/login') {
+    const ip = req.socket.remoteAddress || 'local'; const attempt = loginAttempts.get(ip) || { count: 0, first: Date.now() };
+    if (Date.now() - attempt.first > 900000) { attempt.count = 0; attempt.first = Date.now(); }
+    if (attempt.count >= 12) return sendError(res, 429, 'Too many sign-in attempts. Please try again in 15 minutes.');
+    const email = safeText(body.email, 200).toLowerCase(); const password = String(body.password || '');
+    const account = get('SELECT * FROM users WHERE email=?', [email]); let valid = false;
+    if (account?.password_hash?.startsWith('scrypt$')) {
+      const [, salt, hash] = account.password_hash.split('$'); const derived = crypto.scryptSync(password, salt, 64); const expected = Buffer.from(hash, 'hex');
+      valid = expected.length === derived.length && crypto.timingSafeEqual(expected, derived);
+    }
+    if (!valid) { attempt.count += 1; loginAttempts.set(ip, attempt); return sendError(res, 401, 'Email or password is incorrect. Please try again.'); }
+    loginAttempts.delete(ip); const csrf = sessionCookie(res, account.id);
+    return sendJson(res, 200, { success: true, csrf, user: { id: account.id, name: account.name, email: account.email, language: account.language }, farm: farmFor(account.id) });
+  }
+  if (method === 'POST' && pathname === '/api/auth/register') {
+    const name = safeText(body.name, 100); const email = safeText(body.email, 200).toLowerCase(); const password = String(body.password || '');
+    if (name.length < 2) return sendError(res, 400, 'Please enter your name.');
+    if (!validEmail(email)) return sendError(res, 400, 'Enter a valid email address.');
+    if (password.length < 8) return sendError(res, 400, 'Use a password with at least 8 characters.');
+    if (get('SELECT id FROM users WHERE email=?', [email])) return sendError(res, 409, 'An account with this email already exists.');
+    const account = run('INSERT INTO users(name,email,password_hash,language) VALUES(?,?,?,?)', [name, email, passwordHash(password), 'en']);
+    run(`INSERT INTO farms(user_id,state,district,village,soil_type,irrigation_type,latitude,longitude) VALUES(?,?,?,?,'unknown','unknown',?,?)`, [account.lastInsertRowid, DEFAULT_LOCATION.state, DEFAULT_LOCATION.district, DEFAULT_LOCATION.village, DEFAULT_LOCATION.latitude, DEFAULT_LOCATION.longitude]);
+    notify(account.lastInsertRowid, 'system', 'low', 'Welcome to PlantPulse', 'Your farm profile is ready. Add a few details to explore crop recommendations.');
+    const csrf = sessionCookie(res, account.lastInsertRowid);
+    return sendJson(res, 201, { success: true, csrf, user: { id: account.lastInsertRowid, name, email, language: 'en' }, farm: farmFor(account.lastInsertRowid) });
+  }
+  if (method === 'POST' && pathname === '/api/auth/logout') {
+    if (!needWrite()) return; const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+    res.setHeader('Set-Cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`);
+    return sendJson(res, 200, { success: true });
+  }
+
+  if (!pathname.startsWith('/api/')) return false;
+  if (!needAuth()) return;
+  if (method === 'POST' && pathname === '/api/push/subscribe') {
+    if (!needWrite()) return;
+    const subscription = body.subscription;
+    if (!subscription?.endpoint || !subscription?.keys?.p256dh || !subscription?.keys?.auth) return sendError(res, 400, 'A valid browser push subscription is required.');
+    run('INSERT INTO push_subscriptions(user_id,endpoint,subscription_json) VALUES(?,?,?) ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id,subscription_json=excluded.subscription_json,updated_at=CURRENT_TIMESTAMP', [user.id, subscription.endpoint, JSON.stringify(subscription)]);
+    return sendJson(res, 200, { success: true, remotePushConfigured: Boolean(webPush && process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) });
+  }
+  if (method === 'DELETE' && pathname === '/api/push/subscribe') {
+    if (!needWrite()) return;
+    const endpoint = safeText(body.endpoint, 2000);
+    if (endpoint) run('DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=?', [user.id, endpoint]);
+    return sendJson(res, 200, { success: true });
+  }
+
+  if (method === 'GET' && pathname === '/api/dashboard') {
+    const farm = farmFor(user.id); const weather = await getWeather(farm);
+    let recommendations = recommendationRows(user.id);
+    const latest = get('SELECT created_at FROM recommendations WHERE user_id=? ORDER BY id DESC LIMIT 1', [user.id]);
+    const isStale = !latest || (Date.now() - new Date(latest.created_at.replace(' ', 'T') + (latest.created_at.includes('Z') ? '' : 'Z')).getTime()) > 6 * 3600000;
+    if (!recommendations.length || isStale) recommendations = saveRecommendations(user.id, farm?.id, { soil_type: farm?.soil_type || 'unknown', irrigation: farm?.irrigation_type || 'unknown', soil_ph: farm?.soil_ph, season: currentSeasonIndia(), location: farm?.district || DEFAULT_LOCATION.district }, weather);
+    const notifications = all('SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT 4', [user.id]);
+    const unreadCount = Number(get('SELECT COUNT(*) AS count FROM notifications WHERE user_id=? AND is_read=0', [user.id]).count);
+    return sendJson(res, 200, { user, farm, weather, climate: climateData(), recommendations: recommendations.slice(0, 3), notifications, unreadCount, season: currentSeasonIndia() });
+  }
+  if (method === 'GET' && pathname === '/api/crops') {
+    const saved = new Set(all('SELECT crop_id FROM saved_crops WHERE user_id=?', [user.id]).map((row) => Number(row.crop_id)));
+    return sendJson(res, 200, { crops: all('SELECT * FROM crops ORDER BY name').map((crop) => ({ ...crop, saved: saved.has(Number(crop.id)) })) });
+  }
+  let match = pathname.match(/^\/api\/crops\/(\d+)$/);
+  if (method === 'GET' && match) {
+    const crop = cropFor(Number(match[1])); if (!crop) return sendError(res, 404, 'Crop not found.');
+    const saved = Boolean(get('SELECT id FROM saved_crops WHERE user_id=? AND crop_id=?', [user.id, crop.id]));
+    const latestAdvisory = recommendationRows(user.id).find((row) => Number(row.id) === Number(crop.id));
+    return sendJson(res, 200, { crop: { ...crop, saved, advisory: latestAdvisory?.advisory || null, suitability_score: latestAdvisory?.suitability_score ?? null, risk_level: latestAdvisory?.risk_level ?? null, reason: latestAdvisory?.reason ?? '' } });
+  }
+  if (method === 'POST' && pathname === '/api/advisory/recommend') {
+    if (!needWrite()) return;
+    let farm = farmFor(user.id);
+    if (body.location_name || body.latitude != null || body.longitude != null) {
+      const locationName = safeText(body.location_name || body.district || farm?.district || DEFAULT_LOCATION.district, 120);
+      const parts = locationName.split(',').map((part) => part.trim());
+      let selectedLatitude = clampNumber(body.latitude, -90, 90);
+      let selectedLongitude = clampNumber(body.longitude, -180, 180);
+      let geocodedLocation = null;
+      if (selectedLatitude == null || selectedLongitude == null) {
+        geocodedLocation = await geocodeLocationName(locationName).catch(() => null);
+        if (!geocodedLocation) return sendError(res, 400, 'Please choose your location from the suggestions, or use your current GPS location.');
+        selectedLatitude = geocodedLocation.latitude; selectedLongitude = geocodedLocation.longitude;
+      }
+      const update = { farm_name: farm?.farm_name || '', state: safeText(geocodedLocation?.admin1 || body.state || parts[2] || farm?.state || DEFAULT_LOCATION.state, 100), district: safeText(geocodedLocation?.admin2 || body.district || parts[1] || geocodedLocation?.name || parts[0] || DEFAULT_LOCATION.district, 100), village: safeText(geocodedLocation?.name || body.village || parts[0] || locationName, 120), farm_size_acres: farm?.farm_size_acres ?? null, soil_type: safeText(body.soil_type || farm?.soil_type || 'unknown', 40), irrigation_type: safeText(body.irrigation || farm?.irrigation_type || 'unknown', 40), latitude: selectedLatitude, longitude: selectedLongitude, nitrogen: clampNumber(body.nitrogen, 0, 500, farm?.nitrogen), phosphorus: clampNumber(body.phosphorus, 0, 500, farm?.phosphorus), potassium: clampNumber(body.potassium, 0, 500, farm?.potassium), soil_ph: clampNumber(body.soil_ph, 3, 11, farm?.soil_ph) };
+      run(`UPDATE farms SET farm_name=?,state=?,district=?,village=?,farm_size_acres=?,soil_type=?,irrigation_type=?,latitude=?,longitude=?,nitrogen=?,phosphorus=?,potassium=?,soil_ph=?,updated_at=CURRENT_TIMESTAMP WHERE user_id=?`, [...Object.values(update), user.id]);
+      farm = farmFor(user.id);
+      weatherCache.delete(`${Number(farm.latitude).toFixed(3)},${Number(farm.longitude).toFixed(3)}`);
+    }
+    const input = { soil_type: safeText(body.soil_type || farm?.soil_type || 'unknown', 30), irrigation: safeText(body.irrigation || farm?.irrigation_type || 'unknown', 30), season: safeText(body.season || currentSeasonIndia(), 20), soil_ph: clampNumber(body.soil_ph, 3, 11, farm?.soil_ph), nitrogen: clampNumber(body.nitrogen, 0, 500, farm?.nitrogen), phosphorus: clampNumber(body.phosphorus, 0, 500, farm?.phosphorus), potassium: clampNumber(body.potassium, 0, 500, farm?.potassium), location: farm?.district || DEFAULT_LOCATION.district };
+    const weather = await getWeather(farm);
+    const results = saveRecommendations(user.id, farm?.id, input, weather);
+    notify(user.id, 'crop', 'low', 'మీ ప్రాంతానికి పంట సూచనలు సిద్ధంగా ఉన్నాయి', 'మీ ప్రాంతపు వాతావరణం, 120 రోజుల seasonal outlook, పంట కాలం ఆధారంగా crop shortlist సిద్ధమైంది. విత్తే ముందు స్థానిక వ్యవసాయ అధికారుల సలహా తీసుకోండి.');
+    return sendJson(res, 200, { recommendations: results, weather, generatedAt: new Date().toISOString(), model: 'Location + short-range weather + seasonal ensemble screening' });
+  }
+  if (method === 'GET' && pathname === '/api/recommendations') {
+    let recommendations = recommendationRows(user.id);
+    if (!recommendations.length) { const farm = farmFor(user.id); const weather = await getWeather(farm); recommendations = saveRecommendations(user.id, farm?.id, { soil_type: farm?.soil_type || 'unknown', irrigation: farm?.irrigation_type || 'unknown', soil_ph: farm?.soil_ph, season: currentSeasonIndia() }, weather); }
+    return sendJson(res, 200, { recommendations, model: 'Location and seasonal outlook screening' });
+  }
+  if (method === 'GET' && pathname === '/api/farm') return sendJson(res, 200, { farm: farmFor(user.id) });
+  if (method === 'PUT' && pathname === '/api/farm') {
+    if (!needWrite()) return;
+    const current = farmFor(user.id);
+    let latitude = clampNumber(body.latitude, -90, 90);
+    let longitude = clampNumber(body.longitude, -180, 180);
+    const nextLocation = `${safeText(body.village || body.district || current?.village || DEFAULT_LOCATION.village, 100)}, ${safeText(body.district || current?.district || DEFAULT_LOCATION.district, 100)}, ${safeText(body.state || current?.state || DEFAULT_LOCATION.state, 100)}`;
+    if (latitude == null || longitude == null) {
+      const locationChanged = safeText(body.district, 100) !== safeText(current?.district, 100) || safeText(body.village, 100) !== safeText(current?.village, 100) || safeText(body.state, 100) !== safeText(current?.state, 100);
+      if (locationChanged) {
+        const geocoded = await geocodeLocationName(nextLocation).catch(() => null);
+        if (!geocoded) return sendError(res, 400, 'Choose a farm location from Crop Advisor so the weather can be matched accurately.');
+        latitude = geocoded.latitude; longitude = geocoded.longitude;
+      } else { latitude = current?.latitude ?? DEFAULT_LOCATION.latitude; longitude = current?.longitude ?? DEFAULT_LOCATION.longitude; }
+    }
+    const values = { farm_name: safeText(body.farm_name, 150), state: safeText(body.state || DEFAULT_LOCATION.state, 100), district: safeText(body.district || DEFAULT_LOCATION.district, 100), village: safeText(body.village || body.district || DEFAULT_LOCATION.village, 120), farm_size_acres: clampNumber(body.farm_size_acres, 0, 100000), soil_type: safeText(body.soil_type || 'unknown', 40), irrigation_type: safeText(body.irrigation_type || 'unknown', 40), latitude, longitude, nitrogen: clampNumber(body.nitrogen, 0, 500), phosphorus: clampNumber(body.phosphorus, 0, 500), potassium: clampNumber(body.potassium, 0, 500), soil_ph: clampNumber(body.soil_ph, 3, 11) };
+    if (current) run(`UPDATE farms SET farm_name=?,state=?,district=?,village=?,farm_size_acres=?,soil_type=?,irrigation_type=?,latitude=?,longitude=?,nitrogen=?,phosphorus=?,potassium=?,soil_ph=?,updated_at=CURRENT_TIMESTAMP WHERE user_id=?`, [...Object.values(values), user.id]);
+    else run(`INSERT INTO farms(farm_name,state,district,village,farm_size_acres,soil_type,irrigation_type,latitude,longitude,nitrogen,phosphorus,potassium,soil_ph,user_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [...Object.values(values), user.id]);
+    // A changed farm location or optional soil profile must never keep the previous crop ranking on screen.
+    run('DELETE FROM recommendations WHERE user_id=?', [user.id]);
+    const savedFarm = farmFor(user.id);
+    return sendJson(res, 200, { success: true, farm: savedFarm });
+  }
+  if (method === 'GET' && pathname === '/api/saved-crops') return sendJson(res, 200, { crops: all('SELECT c.*,s.created_at AS saved_at FROM saved_crops s JOIN crops c ON c.id=s.crop_id WHERE s.user_id=? ORDER BY s.created_at DESC', [user.id]) });
+  match = pathname.match(/^\/api\/saved-crops\/(\d+)$/);
+  if (method === 'POST' && match) {
+    if (!needWrite()) return; const crop = cropFor(Number(match[1])); if (!crop) return sendError(res, 404, 'Crop not found.');
+    run('INSERT OR IGNORE INTO saved_crops(user_id,crop_id) VALUES(?,?)', [user.id, crop.id]); return sendJson(res, 200, { success: true, saved: true });
+  }
+  if (method === 'DELETE' && match) { if (!needWrite()) return; run('DELETE FROM saved_crops WHERE user_id=? AND crop_id=?', [user.id, Number(match[1])]); return sendJson(res, 200, { success: true, saved: false }); }
+  if (method === 'GET' && pathname === '/api/weather') return sendJson(res, 200, await getWeather(farmFor(user.id)));
+  if (method === 'GET' && pathname === '/api/climate') return sendJson(res, 200, climateData());
+  if (method === 'GET' && pathname === '/api/calendar') {
+    const today = new Date(); const tomorrow = new Date(today); tomorrow.setDate(today.getDate() + 1);
+    const todayText = today.toISOString().slice(0, 10); const tomorrowText = tomorrow.toISOString().slice(0, 10);
+    const due = all(`SELECT * FROM calendar_events WHERE user_id=? AND reminder_enabled=1 AND reminder_sent=0 AND event_date BETWEEN ? AND ? AND is_completed=0`, [user.id, todayText, tomorrowText]);
+    for (const event of due) {
+      notify(user.id, 'reminder', 'medium', `Farm reminder: ${event.title}`, `Your planned activity is due ${event.event_date === todayText ? 'today' : 'tomorrow'}. ${event.description || ''}`.trim());
+      run('UPDATE calendar_events SET reminder_sent=1 WHERE id=? AND user_id=?', [event.id, user.id]);
+    }
+    return sendJson(res, 200, { events: all('SELECT e.*,c.name AS crop_name FROM calendar_events e LEFT JOIN crops c ON c.id=e.crop_id WHERE e.user_id=? ORDER BY e.event_date ASC,e.id ASC', [user.id]) });
+  }
+  if (method === 'POST' && pathname === '/api/calendar') {
+    if (!needWrite()) return; const title = safeText(body.title, 180); const date = safeText(body.event_date, 10); const description = safeText(body.description, 1000);
+    if (title.length < 2 || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00`))) return sendError(res, 400, 'Enter an activity name and a valid date.');
+    const cropId = body.crop_id ? Number(body.crop_id) : null; const created = run('INSERT INTO calendar_events(user_id,crop_id,title,event_date,description,reminder_enabled) VALUES(?,?,?,?,?,?)', [user.id, cropId, title, date, description, body.reminder_enabled === false ? 0 : 1]);
+    return sendJson(res, 201, { event: get('SELECT * FROM calendar_events WHERE id=?', [created.lastInsertRowid]) });
+  }
+  match = pathname.match(/^\/api\/calendar\/(\d+)$/);
+  if (method === 'PATCH' && match) {
+    if (!needWrite()) return; const event = get('SELECT * FROM calendar_events WHERE id=? AND user_id=?', [Number(match[1]), user.id]); if (!event) return sendError(res, 404, 'Calendar activity not found.');
+    run('UPDATE calendar_events SET is_completed=? WHERE id=? AND user_id=?', [body.is_completed ? 1 : 0, event.id, user.id]); return sendJson(res, 200, { success: true });
+  }
+  if (method === 'DELETE' && match) { if (!needWrite()) return; run('DELETE FROM calendar_events WHERE id=? AND user_id=?', [Number(match[1]), user.id]); return sendJson(res, 200, { success: true }); }
+  if (method === 'GET' && pathname === '/api/notifications') {
+    const notifications = all('SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC,id DESC', [user.id]); const unreadCount = Number(get('SELECT COUNT(*) AS count FROM notifications WHERE user_id=? AND is_read=0', [user.id]).count);
+    return sendJson(res, 200, { notifications, unreadCount });
+  }
+  match = pathname.match(/^\/api\/notifications\/(\d+)\/read$/);
+  if (method === 'PATCH' && match) { if (!needWrite()) return; const result = run('UPDATE notifications SET is_read=1 WHERE id=? AND user_id=?', [Number(match[1]), user.id]); return sendJson(res, 200, { success: true, updated: result.changes }); }
+  if (method === 'POST' && pathname === '/api/notifications/read-all') { if (!needWrite()) return; run('UPDATE notifications SET is_read=1 WHERE user_id=?', [user.id]); return sendJson(res, 200, { success: true }); }
+  match = pathname.match(/^\/api\/notifications\/(\d+)$/);
+  if (method === 'DELETE' && match) { if (!needWrite()) return; run('DELETE FROM notifications WHERE id=? AND user_id=?', [Number(match[1]), user.id]); return sendJson(res, 200, { success: true }); }
+  if (method === 'GET' && pathname === '/api/profile') return sendJson(res, 200, { user, farm: farmFor(user.id) });
+  if (method === 'PUT' && pathname === '/api/profile') {
+    if (!needWrite()) return; const name = safeText(body.name, 100); const language = ['en', 'te', 'hi', 'ta', 'kn', 'mr'].includes(body.language) ? body.language : 'en';
+    if (name.length < 2) return sendError(res, 400, 'Please enter a name with at least 2 characters.');
+    run('UPDATE users SET name=?,language=?,updated_at=CURRENT_TIMESTAMP WHERE id=?', [name, language, user.id]);
+    return sendJson(res, 200, { success: true, user: get('SELECT id,name,email,language,created_at FROM users WHERE id=?', [user.id]) });
+  }
+  return sendError(res, 404, 'API endpoint not found.');
+}
+
+const contentTypes = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon' };
+async function serveStatic(req, res, pathname) {
+  let decoded;
+  try { decoded = decodeURIComponent(pathname); } catch { res.writeHead(400); res.end('Bad request'); return; }
+  const relative = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
+  const filePath = path.resolve(PUBLIC_DIR, relative);
+  if (!filePath.startsWith(`${PUBLIC_DIR}${path.sep}`) && filePath !== path.join(PUBLIC_DIR, 'index.html')) { res.writeHead(403); res.end('Forbidden'); return; }
+  let target = filePath;
+  try {
+    const stat = fs.statSync(target);
+    if (stat.isDirectory()) target = path.join(target, 'index.html');
+    const data = fs.readFileSync(target);
+    const extension = path.extname(target).toLowerCase();
+    const headers = { 'Content-Type': contentTypes[extension] || 'application/octet-stream', 'Content-Length': data.length, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin', 'X-Frame-Options': 'SAMEORIGIN' };
+    if (target.includes(`${path.sep}assets${path.sep}`) && process.env.NODE_ENV === 'production') headers['Cache-Control'] = 'public, max-age=86400';
+    else headers['Cache-Control'] = 'no-cache';
+    res.writeHead(200, headers); res.end(data);
+  } catch {
+    if (!path.extname(decoded) || decoded.endsWith('/')) {
+      const index = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'));
+      res.writeHead(200, { 'Content-Type': contentTypes['.html'], 'Content-Length': index.length, 'Cache-Control': 'no-cache' }); res.end(index);
+    } else { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('Not found'); }
+  }
+}
+
+const server = http.createServer(async (req, res) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(), microphone=()');
+  try {
+    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    if (url.pathname.startsWith('/api/')) {
+      const body = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) ? await readBody(req) : {};
+      const result = await handleApi(req, res, url, body);
+      if (result === false && !res.writableEnded) sendError(res, 404, 'API endpoint not found.');
+      return;
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { Allow: 'GET, HEAD' }); res.end('Method not allowed'); return; }
+    return serveStatic(req, res, url.pathname);
+  } catch (error) {
+    console.error(error);
+    if (!res.headersSent) sendError(res, error.status || 500, error.status ? error.message : 'Something went wrong. Please try again.');
+    else res.end();
+  }
+});
+
+initializeDatabase();
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`\n🌱 PlantPulse is running at http://localhost:${PORT}`);
+  if (process.env.NODE_ENV !== 'production' || process.env.SEED_DEMO === 'true') console.log('Local demo login: demo@plantpulse.in / PlantPulse@123');
+  console.log(`SQLite database: ${DB_FILE}`);
+  console.log('Weather provider: Open-Meteo forecast + ECMWF seasonal outlook (internet required)');
+  console.log('Remote push: ' + (webPush && process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY ? 'VAPID configured' : 'browser-local only until VAPID keys are configured'));
+  console.log(`Runtime: ${process.version} (uses Node built-in SQLite)`);
+});
+
+let closing = false;
+function shutdown() {
+  if (closing) return; closing = true;
+  console.log('\nClosing PlantPulse…');
+  server.close(() => { closeDatabase(); process.exit(0); });
+  setTimeout(() => { closeDatabase(); process.exit(1); }, 8000).unref();
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
