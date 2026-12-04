@@ -40,6 +40,9 @@ function initializeDatabase() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   database = new DatabaseSync(DB_FILE);
   database.exec('PRAGMA foreign_keys = ON');
+  // Create the base schema before running column migrations. A fresh Render disk
+  // starts with an empty SQLite file, so users must exist before PRAGMA/ALTER TABLE.
+  database.exec(fs.readFileSync(SCHEMA_FILE, 'utf8'));
   const userColumns = database.prepare('PRAGMA table_info(users)').all().map((column) => column.name);
   if (!userColumns.includes('phone')) database.exec('ALTER TABLE users ADD COLUMN phone TEXT');
   if (!userColumns.includes('sms_enabled')) database.exec('ALTER TABLE users ADD COLUMN sms_enabled INTEGER NOT NULL DEFAULT 0');
@@ -47,7 +50,6 @@ function initializeDatabase() {
   database.exec(`CREATE TABLE IF NOT EXISTS crop_plan_tasks (id INTEGER PRIMARY KEY AUTOINCREMENT,plan_id INTEGER NOT NULL,title TEXT NOT NULL,instructions TEXT NOT NULL,due_date TEXT NOT NULL,stage TEXT NOT NULL,priority TEXT NOT NULL DEFAULT 'normal',is_completed INTEGER NOT NULL DEFAULT 0,completed_at TEXT,reminder_sent_at TEXT,FOREIGN KEY(plan_id) REFERENCES crop_plans(id) ON DELETE CASCADE)`);
   database.exec('CREATE INDEX IF NOT EXISTS idx_crop_plans_user ON crop_plans(user_id,status)');
   database.exec('CREATE INDEX IF NOT EXISTS idx_crop_tasks_due ON crop_plan_tasks(due_date,is_completed,reminder_sent_at)');
-  database.exec(fs.readFileSync(SCHEMA_FILE, 'utf8'));
   // Small forward-compatible migrations for databases created by earlier PlantPulse builds.
   const calendarColumns = database.prepare('PRAGMA table_info(calendar_events)').all().map((column) => column.name);
   if (!calendarColumns.includes('reminder_sent')) database.exec('ALTER TABLE calendar_events ADD COLUMN reminder_sent INTEGER NOT NULL DEFAULT 0');
