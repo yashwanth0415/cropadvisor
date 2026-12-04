@@ -174,7 +174,7 @@ function scoreCrops(input = {}, weather = {}) {
   const seasonalFeedAvailable = seasonal.available === true && daily.length >= 90;
   const shortRangeTemps = forecastDaily.map((day) => (Number(day.high) + Number(day.low)) / 2).filter(Number.isFinite);
   const currentTemperatureAvailable = weather.current?.temp != null && Number.isFinite(Number(weather.current.temp));
-  const hasWeatherData = weather?.available !== false && (currentTemperatureAvailable || shortRangeTemps.length > 0);
+  const hasWeatherData = weather?.available !== false && weather?.isDemo !== true && (currentTemperatureAvailable || shortRangeTemps.length > 0);
   const fallbackTemperature = currentTemperatureAvailable
     ? Number(weather.current.temp)
     : (shortRangeTemps.length ? shortRangeTemps.reduce((sum, value) => sum + value, 0) / shortRangeTemps.length : null);
@@ -251,8 +251,9 @@ function scoreCrops(input = {}, weather = {}) {
     const reasonParts = [];
     reasonParts.push(seasonMatch ? `The crop's listed season aligns with the current ${season} window.` : `Its listed season does not strongly align with the current ${season} window.`);
     if (hasSeasonalOutlook) reasonParts.push(`The ${evaluationDays}-day seasonal outlook suggests about ${Math.round(cycleRain)} mm rainfall across the assessed crop period.`);
-    else if (hasWeatherData) reasonParts.push('A full 90–120 day seasonal rainfall outlook is unavailable; this ranking uses crop-season fit, live current/short-range weather and crop catalogue information only.');
-    else reasonParts.push('Live weather is unavailable; this ranking uses crop-season fit, optional soil information and crop catalogue information only. No weather-based temperature or rainfall adjustment was applied.');
+    else if (weather?.isDemo) reasonParts.push('Weather is displayed as fixed demo data and is excluded from this crop ranking; this ranking uses crop-season fit and crop catalogue information only.');
+    else if (hasWeatherData) reasonParts.push('A full 90–120 day seasonal rainfall outlook is unavailable; this ranking uses crop-season fit, current/short-range weather and crop catalogue information only.');
+    else reasonParts.push('No live weather is used; this ranking uses crop-season fit, optional soil information and crop catalogue information only. No weather-based temperature or rainfall adjustment was applied.');
     if (!cycleCovered) reasonParts.push(`Only ${hasSeasonalOutlook ? evaluationDays : 'short-range weather'} is assessed for this ${cropDuration}-day crop cycle; review longer-cycle risks locally.`);
     if (hasSeasonalOutlook) reasonParts.push(`Estimated supplemental water need is ${Math.round(irrigationGap)} mm before field-level efficiency adjustments.`);
     if (soil !== 'unknown') reasonParts.push(`Your optional ${soil} soil information was included.`);
@@ -271,7 +272,7 @@ function scoreCrops(input = {}, weather = {}) {
       estimatedSupplementalLitresPerAcre: hasSeasonalOutlook ? Math.round(irrigationGap * 4046.86) : null,
       irrigationLevel,
       irrigationAdvice,
-      meanTemperatureC: Number(meanTemp.toFixed(1)),
+      meanTemperatureC: meanTemp == null ? null : Number(meanTemp.toFixed(1)),
       meanHumidityPct: Math.round(meanHumidity),
       dryDays,
       stages,
