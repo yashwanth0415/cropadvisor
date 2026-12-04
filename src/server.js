@@ -688,7 +688,11 @@ async function handleApi(req, res, url, body) {
       const farm = farmFor(user.id);
       const [weather, climate] = await Promise.all([getWeather(farm), climateData()]);
       const plans = all("SELECT p.id,p.sowing_date,c.name AS crop_name FROM crop_plans p JOIN crops c ON c.id=p.crop_id WHERE p.user_id=? AND p.status='active' ORDER BY p.created_at DESC LIMIT 5", [user.id])
-        .map(plan => ({ ...plan, tasks: all('SELECT title,due_date,stage,is_completed FROM crop_plan_tasks WHERE plan_id=? ORDER BY due_date LIMIT 30', [plan.id]) }));
+        .map(plan => ({
+          ...plan,
+          tasks: all('SELECT title,due_date,stage,is_completed FROM crop_plan_tasks WHERE plan_id=? ORDER BY due_date LIMIT 30', [plan.id]),
+          dailyLogs: all('SELECT log_date,growth_stage,plant_condition,soil_moisture,rainfall_mm,notes FROM crop_daily_logs WHERE plan_id=? ORDER BY log_date DESC LIMIT 7', [plan.id])
+        }));
       const result = await generateFarmerAnswer({ message, history: body.history, farmer: farm, weather, enso: climate, cropPlans: plans, language: user.language || 'en' });
       return sendJson(res, 200, { success: true, reply: result.reply, model: result.model, generatedAt: new Date().toISOString() });
     } catch (error) {
