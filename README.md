@@ -113,7 +113,7 @@ Weather and geocoding use Open-Meteo endpoints and do not require an API key. We
 3. Optionally set `GEMINI_MODEL=gemini-3.8-flash`; this is the default model in this integration.
 4. Restart the server and open **Ask Saathi**. The chat uses the farmer's saved language and farm context. Without a valid key, the UI shows that setup is required rather than pretending AI is connected.
 
-The chat endpoint is authenticated, uses the session CSRF check, limits per-user requests, and sends only the last few turns plus relevant farm context. It is an AI assistant, not a certified agronomist. Do not rely on it for exact pesticide/fertilizer dose, poisoning or emergency decisions. Confirm crop-protection advice with local KVK/agriculture department guidance.
+The chat endpoint is authenticated, uses the session CSRF check, limits per-user requests, and sends only the last few turns plus relevant farm context (not the farmer's account name). Review Google's current data-use terms before rollout: the free Gemini API tier may use submitted content to improve products, while the paid tier states that content is not used for that purpose. It is an AI assistant, not a certified agronomist. Do not rely on it for exact pesticide/fertilizer dose, poisoning or emergency decisions. Confirm crop-protection advice with local KVK/agriculture department guidance.
 
 ## Deploy
 
