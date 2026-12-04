@@ -597,14 +597,20 @@ async function handleApi(req, res, url, body) {
         selectedLatitude = geocodedLocation.latitude; selectedLongitude = geocodedLocation.longitude;
       }
       const update = { farm_name: farm?.farm_name || '', state: safeText(geocodedLocation?.admin1 || body.state || parts[2] || farm?.state || DEFAULT_LOCATION.state, 100), district: safeText(geocodedLocation?.admin2 || body.district || parts[1] || geocodedLocation?.name || parts[0] || DEFAULT_LOCATION.district, 100), village: safeText(geocodedLocation?.name || body.village || parts[0] || locationName, 120), farm_size_acres: farm?.farm_size_acres ?? null, soil_type: safeText(body.soil_type || farm?.soil_type || 'unknown', 40), irrigation_type: safeText(body.irrigation || farm?.irrigation_type || 'unknown', 40), latitude: selectedLatitude, longitude: selectedLongitude, nitrogen: clampNumber(body.nitrogen, 0, 500, farm?.nitrogen), phosphorus: clampNumber(body.phosphorus, 0, 500, farm?.phosphorus), potassium: clampNumber(body.potassium, 0, 500, farm?.potassium), soil_ph: clampNumber(body.soil_ph, 3, 11, farm?.soil_ph) };
-      run(`UPDATE farms SET farm_name=?,state=?,district=?,village=?,farm_size_acres=?,soil_type=?,irrigation_type=?,latitude=?,longitude=?,nitrogen=?,phosphorus=?,potassium=?,soil_ph=?,updated_at=CURRENT_TIMESTAMP WHERE user_id=?`, [...Object.values(update), user.id]);
+      if (farm) {
+        run(`UPDATE farms SET farm_name=?,state=?,district=?,village=?,farm_size_acres=?,soil_type=?,irrigation_type=?,latitude=?,longitude=?,nitrogen=?,phosphorus=?,potassium=?,soil_ph=?,updated_at=CURRENT_TIMESTAMP WHERE user_id=?`, [...Object.values(update), user.id]);
+      } else {
+        run(`INSERT INTO farms(farm_name,state,district,village,farm_size_acres,soil_type,irrigation_type,latitude,longitude,nitrogen,phosphorus,potassium,soil_ph,user_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [...Object.values(update), user.id]);
+      }
       farm = farmFor(user.id);
       weatherCache.delete(`${Number(farm.latitude).toFixed(3)},${Number(farm.longitude).toFixed(3)}`);
     }
     const input = { soil_type: safeText(body.soil_type || farm?.soil_type || 'unknown', 30), irrigation: safeText(body.irrigation || farm?.irrigation_type || 'unknown', 30), season: safeText(body.season || currentSeasonIndia(), 20), soil_ph: clampNumber(body.soil_ph, 3, 11, farm?.soil_ph), nitrogen: clampNumber(body.nitrogen, 0, 500, farm?.nitrogen), phosphorus: clampNumber(body.phosphorus, 0, 500, farm?.phosphorus), potassium: clampNumber(body.potassium, 0, 500, farm?.potassium), location: farm?.district || DEFAULT_LOCATION.district };
     const weather = await getWeather(farm);
     const results = saveRecommendations(user.id, farm?.id, input, weather);
-    notify(user.id, 'crop', 'low', 'మీ ప్రాంతానికి పంట సూచనలు సిద్ధంగా ఉన్నాయి', 'మీ ప్రాంతపు వాతావరణం, 120 రోజుల seasonal outlook, పంట కాలం ఆధారంగా crop shortlist సిద్ధమైంది. విత్తే ముందు స్థానిక వ్యవసాయ అధికారుల సలహా తీసుకోండి.');
+    // Notifications are secondary: they must not fail a successfully generated crop analysis.
+    try { notify(user.id, 'crop', 'low', 'మీ ప్రాంతానికి పంట సూచనలు సిద్ధంగా ఉన్నాయి', 'మీ ప్రాంతపు వాతావరణం, 120 రోజుల seasonal outlook, పంట కాలం ఆధారంగా crop shortlist సిద్ధమైంది. విత్తే ముందు స్థానిక వ్యవసాయ అధికారుల సలహా తీసుకోండి.'); }
+    catch (notificationError) { console.warn('[advisory/recommend] notification skipped:', notificationError.message); }
     return sendJson(res, 200, { recommendations: results, weather, generatedAt: new Date().toISOString(), model: 'Location + short-range weather + seasonal ensemble screening' });
   }
   if (method === 'GET' && pathname === '/api/recommendations') {
