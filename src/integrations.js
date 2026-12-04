@@ -125,7 +125,7 @@ async function generateFarmerAnswer({ message, history = [], farmer = {}, weathe
     throw error;
   }
   const model = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
-  const safeHistory = (Array.isArray(history) ? history : []).slice(-8).map(item => ({
+  const safeHistory = (Array.isArray(history) ? history : []).filter(item => item && typeof item === 'object').slice(-8).map(item => ({
     role: item.role === 'model' || item.role === 'assistant' ? 'model' : 'user',
     parts: [{ text: String(item.text || '').slice(0,1800) }]
   })).filter(item => item.parts[0].text.trim());
