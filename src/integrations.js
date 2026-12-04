@@ -3,7 +3,7 @@
 const ENSO_DISCUSSION_URL = 'https://www.cpc.ncep.noaa.gov/products/analysis_monitoring/enso_advisory/ensodisc.shtml';
 const ENSO_PROBABILITIES_URL = 'https://www.cpc.ncep.noaa.gov/products/analysis_monitoring/enso/roni/probabilities/';
 const ensoCache = { savedAt: 0, value: null };
-const ENSO_CACHE_MS = 6 * 60 * 60 * 1000;
+const ENSO_CACHE_MS = 30 * 60 * 1000;
 
 function htmlText(html) {
   return String(html || '')
@@ -26,7 +26,7 @@ function htmlText(html) {
 
 async function fetchText(url) {
   const response = await fetch(url, {
-    headers: { Accept: 'text/html,application/xhtml+xml', 'User-Agent': 'ClimateSaathi/1.0 (official climate bulletin reader)' },
+    headers: { Accept: 'text/html,application/xhtml+xml', 'User-Agent': 'ClimateSaathi/2.2 (official climate bulletin reader)' },
     signal: AbortSignal.timeout(12000)
   });
   if (!response.ok) throw new Error('Official NOAA feed returned HTTP ' + response.status);
