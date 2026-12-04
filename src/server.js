@@ -44,6 +44,7 @@ const WEATHER_CACHE_MS = 25 * 60 * 1000;
 const SEASONAL_DAYS = 120;
 const loginAttempts = new Map();
 const chatAttempts = new Map();
+const publicChatAttempts = new Map();
 
 function safeText(value, max = 160) { return String(value ?? '').trim().slice(0, max); }
 function validEmail(email) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email); }
@@ -468,6 +469,25 @@ async function handleApi(req, res, url, body) {
   const needWrite = () => needAuth() && ensureCsrf(req, res, session);
 
   if (method === 'GET' && pathname === '/api/health') return sendJson(res, 200, { status: 'ok', app: 'Climate Saathi', timestamp: new Date().toISOString(), runtime: process.version });
+  if (method === 'POST' && pathname === '/api/public/chat') {
+    const ip = req.socket.remoteAddress || 'public';
+    const now = Date.now();
+    const attempt = publicChatAttempts.get(ip) || { count: 0, first: now };
+    if (now - attempt.first > 60000) { attempt.count = 0; attempt.first = now; }
+    if (attempt.count >= 5) return sendError(res, 429, 'Please wait a minute before asking another question.');
+    attempt.count += 1; publicChatAttempts.set(ip, attempt);
+    const message = safeText(body.message, 1200);
+    if (message.length < 2) return sendError(res, 400, 'Type a question first.');
+    try {
+      const language = ['en','te','hi','ta','kn','mr'].includes(body.language) ? body.language : 'en';
+      const history = (Array.isArray(body.history) ? body.history : []).slice(-4);
+      const answer = await generateFarmerAnswer({ message, history, language });
+      return sendJson(res, 200, { success: true, reply: answer.reply, model: answer.model });
+    } catch (error) {
+      const status = error.code === 'AI_NOT_CONFIGURED' ? 503 : error.code === 'AI_PROVIDER_ERROR' ? 502 : 500;
+      return sendError(res, status, safeText(error.message, 260) || 'The assistant could not answer just now.');
+    }
+  }
   if (method === 'GET' && pathname === '/api/public/config') return sendJson(res, 200, { demoAvailable: process.env.NODE_ENV !== 'production' || process.env.SEED_DEMO === 'true' });
   if (method === 'GET' && pathname === '/api/session') return sendJson(res, 200, user ? { authenticated: true, user, farm: farmFor(user.id), csrf: session.csrf } : { authenticated: false });
   if (method === 'GET' && pathname === '/api/public/overview') {
