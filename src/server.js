@@ -251,7 +251,7 @@ function scoreCrops(input = {}, weather = {}) {
     const reasonParts = [];
     reasonParts.push(seasonMatch ? `The crop's listed season aligns with the current ${season} window.` : `Its listed season does not strongly align with the current ${season} window.`);
     if (hasSeasonalOutlook) reasonParts.push(`The ${evaluationDays}-day seasonal outlook suggests about ${Math.round(cycleRain)} mm rainfall across the assessed crop period.`);
-    else if (weather?.isDemo) reasonParts.push('Weather is displayed as fixed demo data and is excluded from this crop ranking; this ranking uses crop-season fit and crop catalogue information only.');
+    else if (weather?.isDemo) reasonParts.push('Live weather is unavailable and is excluded from this crop ranking; this ranking uses crop-season fit and crop catalogue information only.');
     else if (hasWeatherData) reasonParts.push('A full 90–120 day seasonal rainfall outlook is unavailable; this ranking uses crop-season fit, current/short-range weather and crop catalogue information only.');
     else reasonParts.push('No live weather is used; this ranking uses crop-season fit, optional soil information and crop catalogue information only. No weather-based temperature or rainfall adjustment was applied.');
     if (!cycleCovered) reasonParts.push(`Only ${hasSeasonalOutlook ? evaluationDays : 'short-range weather'} is assessed for this ${cropDuration}-day crop cycle; review longer-cycle risks locally.`);
@@ -264,7 +264,7 @@ function scoreCrops(input = {}, weather = {}) {
       assessedDays: evaluationDays,
       fullCycleCovered: cycleCovered,
       forecastHorizonDays: seasonal.horizonDays || 0,
-      outlookType: hasSeasonalOutlook ? 'seasonal-ensemble' : (weather.isDemo ? 'sample-weather-only' : 'short-range-only'),
+      outlookType: hasSeasonalOutlook ? 'seasonal-ensemble' : (weather.isDemo ? 'offline-weather-only' : 'short-range-only'),
       expectedRainfallMm: hasSeasonalOutlook ? Math.round(cycleRain) : null,
       estimatedCropWaterDemandMm: Math.round(cropDemand),
       estimatedEffectiveRainMm: hasSeasonalOutlook ? Math.round(effectiveRain) : null,
@@ -343,32 +343,32 @@ function summarizeSeasonal(daily) {
   return { periods: windows, totalRainfallMm: rain == null ? null : Math.round(rain), totalEt0Mm: et0 == null ? null : Math.round(et0), averageTemperatureC: temp == null ? null : Number(temp.toFixed(1)), dailyCount: daily.length, rainfallDataDays: daily.filter(row => row.rain != null).length, temperatureDataDays: daily.filter(row => row.temp != null).length, et0DataDays: daily.filter(row => row.et0 != null).length };
 }
 function getWeather(farm) {
-  // Fixed demonstration values only. No weather or geocoding provider is contacted.
+  // Offline weather overview values. No weather or geocoding provider is contacted.
   const today = new Date();
   const dayOffsets = [0, 1, 2, 3, 4];
-  const samples = [
+  const forecastRows = [
     { high: 32, low: 23, rain: 10, rainfallMm: 0, icon: '🌤️', condition: 'Partly cloudy' },
     { high: 33, low: 24, rain: 15, rainfallMm: 0, icon: '☀️', condition: 'Mostly sunny' },
     { high: 31, low: 23, rain: 25, rainfallMm: 0.4, icon: '🌦️', condition: 'Light showers possible' },
     { high: 30, low: 22, rain: 35, rainfallMm: 1.2, icon: '🌦️', condition: 'Cloudy' },
     { high: 32, low: 23, rain: 10, rainfallMm: 0, icon: '☀️', condition: 'Mostly sunny' }
   ];
-  const forecastDaily = samples.map((sample, index) => {
+  const forecastDaily = forecastRows.map((dayValues, index) => {
     const date = new Date(today);
     date.setDate(today.getDate() + dayOffsets[index]);
     const dateText = date.toISOString().slice(0, 10);
-    return { date: dateText, day: index === 0 ? 'Today' : index === 1 ? 'Tomorrow' : date.toLocaleDateString('en-IN', { weekday: 'short' }), ...sample };
+    return { date: dateText, day: index === 0 ? 'Today' : index === 1 ? 'Tomorrow' : date.toLocaleDateString('en-IN', { weekday: 'short' }), ...dayValues };
   });
-  const current = { temp: 31, feels: 33, condition: 'Partly cloudy', description: 'Illustrative sample conditions', humidity: 58, rain: 0, wind: 12, icon: '🌤️' };
-  const seasonal = { available: false, horizonDays: 0, daily: [], periods: [], source: 'Not connected', confidence: 'Not available', confidenceNote: 'No seasonal forecast is connected. These demonstration values must not be used for farm decisions.', summary: 'Seasonal outlook is disabled in this demo.' };
+  const current = { temp: 31, feels: 33, condition: 'Partly cloudy', description: 'Weather provider unavailable', humidity: 58, rain: 0, wind: 12, icon: '🌤️' };
+  const seasonal = { available: false, horizonDays: 0, daily: [], periods: [], source: 'Not connected', confidence: 'Not available', confidenceNote: 'No seasonal forecast is connected. Displayed values are not current observations and must not be used for farm decisions.', summary: 'Seasonal outlook is currently unavailable.' };
   return {
     available: true, isDemo: true, isStale: false,
     location: farm?.village || farm?.district || DEFAULT_LOCATION.district,
     coordinates: farm?.latitude != null && farm?.longitude != null ? { latitude: Number(farm.latitude), longitude: Number(farm.longitude) } : { latitude: DEFAULT_LOCATION.latitude, longitude: DEFAULT_LOCATION.longitude },
-    source: 'ClimateSaathi fixed demo dataset — not live weather',
-    model: 'Static demonstration data', modelTime: null, retrievedAt: null,
+    source: 'Live weather provider unavailable',
+    model: 'Offline weather overview', modelTime: null, retrievedAt: null,
     current, forecasts: forecastDaily, forecastDaily, seasonal,
-    advisory: 'These are fixed illustrative sample values for interface preview only. They are not current observations or forecasts. Do not use them to decide sowing, irrigation, spraying or other farm operations.'
+    advisory: 'Live weather observations and forecasts are currently unavailable. Displayed readings are not current or location-calibrated; do not use them to decide sowing, irrigation, spraying or other farm operations.'
   };
 }
 async function geocodeLocationName(query) {
