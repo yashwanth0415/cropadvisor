@@ -4,6 +4,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { getLiveEnso, generateFarmerAnswer } = require('./integrations');
 
 // Load a local .env file without adding a runtime dependency.
 const ENV_FILE = path.resolve(__dirname, '..', '.env');
@@ -42,6 +43,7 @@ const weatherCache = new Map();
 const WEATHER_CACHE_MS = 25 * 60 * 1000;
 const SEASONAL_DAYS = 120;
 const loginAttempts = new Map();
+const chatAttempts = new Map();
 
 function safeText(value, max = 160) { return String(value ?? '').trim().slice(0, max); }
 function validEmail(email) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email); }
@@ -167,15 +169,16 @@ function scoreCrops(input = {}, weather = {}) {
   // Do not manufacture 90–120 day rainfall totals when the seasonal provider is unavailable.
   const hasSeasonalOutlook = seasonal.available === true && daily.length >= 90;
   const shortRangeTemps = forecastDaily.map((day) => (Number(day.high) + Number(day.low)) / 2).filter(Number.isFinite);
+  const hasWeatherData = weather?.available !== false && (Number.isFinite(Number(weather.current?.temp)) || shortRangeTemps.length > 0);
   const fallbackTemperature = Number.isFinite(Number(weather.current?.temp))
     ? Number(weather.current.temp)
-    : (shortRangeTemps.length ? shortRangeTemps.reduce((sum, value) => sum + value, 0) / shortRangeTemps.length : 28);
+    : (shortRangeTemps.length ? shortRangeTemps.reduce((sum, value) => sum + value, 0) / shortRangeTemps.length : null);
   return all('SELECT * FROM crops').map((crop) => {
     const profile = cropWaterProfile(crop);
     const cropDuration = Number(crop.duration_days || 110);
     const evaluationDays = hasSeasonalOutlook
       ? Math.min(cropDuration, daily.length, SEASONAL_DAYS)
-      : Math.min(cropDuration, Math.max(1, forecastDaily.length || 1));
+      : (hasWeatherData ? Math.min(cropDuration, Math.max(1, forecastDaily.length || 1)) : 0);
     const cycle = hasSeasonalOutlook ? daily.slice(0, evaluationDays) : [];
     const cycleRain = hasSeasonalOutlook ? cycle.reduce((sum, day) => sum + Number(day.rain || 0), 0) : null;
     const et0 = hasSeasonalOutlook ? cycle.reduce((sum, day) => sum + Number(day.et0 || 0), 0) : null;
@@ -195,7 +198,7 @@ function scoreCrops(input = {}, weather = {}) {
     const seasonMatch = String(crop.season || '').toLowerCase().includes(season);
     score += seasonMatch ? 12 : -9;
     const rangeMatch = String(crop.temp_range || '').match(/(\d+(?:\.\d+)?)\s*[–-]\s*(\d+(?:\.\d+)?)/);
-    if (rangeMatch) {
+    if (rangeMatch && meanTemp != null) {
       const min = Number(rangeMatch[1]), max = Number(rangeMatch[2]);
       if (meanTemp >= min && meanTemp <= max) score += 10;
       else if (meanTemp < min - 4 || meanTemp > max + 4) score -= 8;
@@ -237,7 +240,8 @@ function scoreCrops(input = {}, weather = {}) {
     const reasonParts = [];
     reasonParts.push(seasonMatch ? `The crop's listed season aligns with the current ${season} window.` : `Its listed season does not strongly align with the current ${season} window.`);
     if (hasSeasonalOutlook) reasonParts.push(`The ${evaluationDays}-day seasonal outlook suggests about ${Math.round(cycleRain)} mm rainfall across the assessed crop period.`);
-    else reasonParts.push('A full 90–120 day seasonal rainfall outlook is unavailable; this ranking uses crop-season fit, current/short-range weather and crop catalogue information only.');
+    else if (hasWeatherData) reasonParts.push('A full 90–120 day seasonal rainfall outlook is unavailable; this ranking uses crop-season fit, live current/short-range weather and crop catalogue information only.');
+    else reasonParts.push('Live weather is unavailable; this ranking uses crop-season fit, optional soil information and crop catalogue information only. No weather-based temperature or rainfall adjustment was applied.');
     if (!cycleCovered) reasonParts.push(`Only ${hasSeasonalOutlook ? evaluationDays : 'short-range weather'} is assessed for this ${cropDuration}-day crop cycle; review longer-cycle risks locally.`);
     if (hasSeasonalOutlook) reasonParts.push(`Estimated supplemental water need is ${Math.round(irrigationGap)} mm before field-level efficiency adjustments.`);
     if (soil !== 'unknown') reasonParts.push(`Your optional ${soil} soil information was included.`);
@@ -310,7 +314,7 @@ async function resolveFarmCoordinates(farm) {
     const data = await fetchJson(url, 7000);
     if (data.results?.[0]) return { latitude: data.results[0].latitude, longitude: data.results[0].longitude, name: data.results[0].name };
   } catch (_) {}
-  return { latitude: DEFAULT_LOCATION.latitude, longitude: DEFAULT_LOCATION.longitude, name: DEFAULT_LOCATION.district };
+  throw new Error('Could not locate the saved farm coordinates. Choose the correct village or district in My Farm, or use GPS coordinates before relying on weather data.');
 }
 function summarizeSeasonal(daily) {
   const windows = [0,30,60,90].map((start, index) => {
@@ -322,11 +326,11 @@ function summarizeSeasonal(daily) {
   const total = key => daily.reduce((sum, row) => sum + Number(row[key] || 0), 0);
   return { periods: windows, totalRainfallMm: Math.round(total('rain')), totalEt0Mm: Math.round(total('et0')), averageTemperatureC: daily.length ? Number((total('temp') / daily.length).toFixed(1)) : null, dailyCount: daily.length };
 }
-async function getWeather(farm) {
+async function getWeather(farm, forceRefresh = false) {
   const coords = await resolveFarmCoordinates(farm);
   const cacheKey = `${coords.latitude.toFixed(3)},${coords.longitude.toFixed(3)}`;
   const cached = weatherCache.get(cacheKey);
-  if (cached && Date.now() - cached.savedAt < WEATHER_CACHE_MS) return cached.value;
+  if (!forceRefresh && cached && Date.now() - cached.savedAt < WEATHER_CACHE_MS) return cached.value;
   const forecastUrl = new URL('https://api.open-meteo.com/v1/forecast');
   forecastUrl.search = new URLSearchParams({ latitude: String(coords.latitude), longitude: String(coords.longitude), current: 'temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m', daily: 'temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,weather_code', forecast_days: '16', timezone: 'Asia/Kolkata' }).toString();
   const seasonalUrl = new URL('https://seasonal-api.open-meteo.com/v1/seasonal');
@@ -374,14 +378,11 @@ async function getWeather(farm) {
       const totals = summarizeSeasonal(daily);
       seasonal = { available: daily.length >= 90, horizonDays: daily.length, daily, ...totals, source: 'Open-Meteo Seasonal Forecast · ECMWF ensemble mean', model: 'ECMWF Seasonal Seamless (EC46 + SEAS5)', confidence: daily.length >= 90 ? 'Ensemble outlook — uncertainty rises with lead time' : 'Partial seasonal outlook', confidenceNote: 'Model guidance represents regional patterns at about 36 km resolution, not a farm-level guarantee. The first 46 days use sub-seasonal guidance; later periods rely on seasonal model output.', summary: `The ensemble outlook covers ${daily.length} days. It indicates broad temperature and rainfall patterns for planning, not exact daily rain events.` };
     }
-    const result = { location: farm?.village || farm?.district || coords.name || DEFAULT_LOCATION.district, coordinates: coords, source: 'Open-Meteo live weather', isDemo: false, current: { temp: Math.round(Number(current.temperature_2m || 0)), feels: Math.round(Number(current.apparent_temperature || current.temperature_2m || 0)), condition: currentInfo.condition, description: currentInfo.condition, humidity: Math.round(Number(current.relative_humidity_2m || 0)), rain: Number(current.precipitation || 0), wind: Math.round(Number(current.wind_speed_10m || 0)), icon: currentInfo.icon }, forecasts: forecastDaily.slice(0,5), forecastDaily, seasonal, advisory: 'Current conditions and the next 16 days are short-range forecast data. The 90–120 day view is an ECMWF seasonal ensemble outlook; use it for broad risk planning, not exact irrigation dates.' };
+    const result = { available: true, location: farm?.village || farm?.district || coords.name || DEFAULT_LOCATION.district, coordinates: coords, source: 'Open-Meteo Best Match forecast model', model: 'Open-Meteo Best Match', modelTime: current.time || null, retrievedAt: new Date().toISOString(), isDemo: false, current: { temp: current.temperature_2m == null ? null : Math.round(Number(current.temperature_2m)), feels: current.apparent_temperature == null ? (current.temperature_2m == null ? null : Math.round(Number(current.temperature_2m))) : Math.round(Number(current.apparent_temperature)), condition: currentInfo.condition, description: currentInfo.condition, humidity: current.relative_humidity_2m == null ? null : Math.round(Number(current.relative_humidity_2m)), rain: current.precipitation == null ? null : Number(current.precipitation), wind: current.wind_speed_10m == null ? null : Math.round(Number(current.wind_speed_10m)), icon: currentInfo.icon }, forecasts: forecastDaily.slice(0,5), forecastDaily, seasonal, advisory: 'Current conditions are model-estimated for the selected coordinates, not a direct farm weather-station observation. The next 16 days support short-range planning; the 90–120 day ECMWF seasonal ensemble is broad guidance with increasing uncertainty.' };
     weatherCache.set(cacheKey, { savedAt: Date.now(), value: result });
     return result;
   } catch (error) {
-    const fallback = demoWeather(farm);
-    fallback.seasonal.summary = `Live forecast unavailable (${safeText(error.message, 120)}). Sample values are shown only as a layout preview; do not use them for field decisions.`;
-    weatherCache.set(cacheKey, { savedAt: Date.now(), value: fallback });
-    return fallback;
+    return { available: false, location: farm?.village || farm?.district || 'Selected farm', coordinates: coords, source: 'Live weather unavailable', model: null, modelTime: null, retrievedAt: new Date().toISOString(), isDemo: false, current: { temp: null, feels: null, condition: 'Unavailable', description: 'Live forecast unavailable', humidity: null, rain: null, wind: null, icon: '—' }, forecasts: [], forecastDaily: [], seasonal: { available: false, horizonDays: 0, daily: [], periods: [], source: 'Unavailable', confidence: 'Unavailable', confidenceNote: 'No seasonal model data was retrieved. Do not infer rainfall or irrigation requirements from missing data.', summary: 'Seasonal forecast unavailable.' }, advisory: 'Live weather could not be retrieved for the selected coordinates. No sample weather values are shown. Check the farm pin and internet connection, then refresh.', error: safeText(error.message, 180) };
   }
 }
 async function geocodeLocationName(query) {
@@ -436,14 +437,7 @@ async function sendPushToUser(userId, title, message, url) {
     catch (error) { if ([404, 410].includes(error.statusCode)) run('DELETE FROM push_subscriptions WHERE id=?', [item.id]); }
   }));
 }
-function climateData() {
-  const phase = safeText(process.env.ENSO_PHASE || 'Unknown', 30);
-  const valid = ['El Niño', 'El Nino', 'La Niña', 'La Nina', 'Neutral', 'Unknown'];
-  const selected = valid.find((p) => p.toLowerCase() === phase.toLowerCase()) || 'Unknown';
-  const configured = selected !== 'Unknown';
-  const update = get('SELECT * FROM climate_updates ORDER BY id DESC LIMIT 1');
-  return { phase: selected, date: process.env.ENSO_UPDATED_AT || update?.status_date || new Date().toISOString().slice(0, 10), source: process.env.ENSO_SOURCE_URL || update?.source_url || 'https://www.cpc.ncep.noaa.gov/', isDemo: true, summary: safeText(process.env.ENSO_SUMMARY, 800) || (configured ? `The ENSO phase is configured as ${selected}. This is a manually supplied setting, not a live NOAA connection. Regional rainfall impacts vary and should be checked against current local forecasts.` : 'The current ENSO status is not connected to a verified live data feed in this starter project. Do not infer local rainfall from a global climate phase alone.'), risks: [{ title: 'Rainfall variability', level: 'Watch', text: 'Seasonal rainfall can vary substantially within a district.' }, { title: 'Dry spell risk', level: 'Monitor', text: 'Track local rainfall distribution and soil moisture, not only seasonal totals.' }, { title: 'Excess rainfall risk', level: 'Monitor', text: 'Review drainage and short-range rainfall warnings before field operations.' }, { title: 'Heat stress', level: 'Monitor', text: 'Follow local temperature forecasts and protect sensitive crop stages.' }] };
-}
+async function climateData(forceRefresh = false) { return getLiveEnso(forceRefresh); }
 function dispatchDueCropTasks() {
   try {
     const due=all("SELECT t.id,t.title,t.instructions,t.due_date,p.user_id,c.name AS crop_name FROM crop_plan_tasks t JOIN crop_plans p ON p.id=t.plan_id JOIN crops c ON c.id=p.crop_id WHERE t.is_completed=0 AND t.reminder_sent_at IS NULL AND t.due_date<=date('now','+5 hours','+30 minutes') AND p.status='active' LIMIT 250");
@@ -533,7 +527,8 @@ async function handleApi(req, res, url, body) {
     if (!recommendations.length || isStale) recommendations = saveRecommendations(user.id, farm?.id, { soil_type: farm?.soil_type || 'unknown', irrigation: farm?.irrigation_type || 'unknown', soil_ph: farm?.soil_ph, season: currentSeasonIndia(), location: farm?.district || DEFAULT_LOCATION.district }, weather);
     const notifications = all('SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT 4', [user.id]);
     const unreadCount = Number(get('SELECT COUNT(*) AS count FROM notifications WHERE user_id=? AND is_read=0', [user.id]).count);
-    return sendJson(res, 200, { user, farm, weather, climate: climateData(), recommendations: recommendations.slice(0, 3), notifications, unreadCount, season: currentSeasonIndia() });
+    const climate = await climateData();
+    return sendJson(res, 200, { user, farm, weather, climate, recommendations: recommendations.slice(0, 3), notifications, unreadCount, season: currentSeasonIndia() });
   }
   if (method === 'GET' && pathname === '/api/crops') {
     const saved = new Set(all('SELECT crop_id FROM saved_crops WHERE user_id=?', [user.id]).map((row) => Number(row.crop_id)));
@@ -624,8 +619,30 @@ async function handleApi(req, res, url, body) {
     run('INSERT OR IGNORE INTO saved_crops(user_id,crop_id) VALUES(?,?)', [user.id, crop.id]); return sendJson(res, 200, { success: true, saved: true });
   }
   if (method === 'DELETE' && match) { if (!needWrite()) return; run('DELETE FROM saved_crops WHERE user_id=? AND crop_id=?', [user.id, Number(match[1])]); return sendJson(res, 200, { success: true, saved: false }); }
-  if (method === 'GET' && pathname === '/api/weather') return sendJson(res, 200, await getWeather(farmFor(user.id)));
-  if (method === 'GET' && pathname === '/api/climate') return sendJson(res, 200, climateData());
+  if (method === 'GET' && pathname === '/api/weather') return sendJson(res, 200, await getWeather(farmFor(user.id), url.searchParams.get('refresh') === '1'));
+  if (method === 'GET' && pathname === '/api/climate') return sendJson(res, 200, await climateData(url.searchParams.get('refresh') === '1'));
+  if (method === 'GET' && pathname === '/api/chat/status') return sendJson(res, 200, { enabled: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY), model: process.env.GEMINI_MODEL || 'gemini-3.8-flash' });
+  if (method === 'POST' && pathname === '/api/chat') {
+    if (!needWrite()) return;
+    const message = safeText(body.message, 2000);
+    if (message.length < 2) return sendError(res, 400, 'Type a farming question first.');
+    const now = Date.now();
+    const attempt = chatAttempts.get(user.id) || { count: 0, first: now };
+    if (now - attempt.first > 60000) { attempt.count = 0; attempt.first = now; }
+    if (attempt.count >= 12) return sendError(res, 429, 'You have sent several questions. Please wait a minute and try again.');
+    attempt.count += 1; chatAttempts.set(user.id, attempt);
+    try {
+      const farm = farmFor(user.id);
+      const [weather, climate] = await Promise.all([getWeather(farm), climateData()]);
+      const plans = all("SELECT p.id,p.sowing_date,c.name AS crop_name FROM crop_plans p JOIN crops c ON c.id=p.crop_id WHERE p.user_id=? AND p.status='active' ORDER BY p.created_at DESC LIMIT 5", [user.id])
+        .map(plan => ({ ...plan, tasks: all('SELECT title,due_date,stage,is_completed FROM crop_plan_tasks WHERE plan_id=? ORDER BY due_date LIMIT 30', [plan.id]) }));
+      const result = await generateFarmerAnswer({ message, history: body.history, farmer: { ...farm, name: user.name }, weather, enso: climate, cropPlans: plans, language: user.language || 'en' });
+      return sendJson(res, 200, { success: true, reply: result.reply, model: result.model, generatedAt: new Date().toISOString() });
+    } catch (error) {
+      const status = error.code === 'AI_NOT_CONFIGURED' ? 503 : error.code === 'AI_PROVIDER_ERROR' ? 502 : 500;
+      return sendError(res, status, safeText(error.message, 300) || 'The farmer assistant could not answer. Please try again.');
+    }
+  }
   if (method === 'GET' && pathname === '/api/calendar') {
     const today = new Date(); const tomorrow = new Date(today); tomorrow.setDate(today.getDate() + 1);
     const todayText = today.toISOString().slice(0, 10); const tomorrowText = tomorrow.toISOString().slice(0, 10);
