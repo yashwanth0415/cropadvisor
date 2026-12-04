@@ -151,3 +151,21 @@ CREATE TABLE IF NOT EXISTS crop_plans (id INTEGER PRIMARY KEY AUTOINCREMENT,user
 CREATE TABLE IF NOT EXISTS crop_plan_tasks (id INTEGER PRIMARY KEY AUTOINCREMENT,plan_id INTEGER NOT NULL,title TEXT NOT NULL,instructions TEXT NOT NULL,due_date TEXT NOT NULL,stage TEXT NOT NULL,priority TEXT NOT NULL DEFAULT 'normal',is_completed INTEGER NOT NULL DEFAULT 0,completed_at TEXT,reminder_sent_at TEXT,FOREIGN KEY(plan_id) REFERENCES crop_plans(id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS idx_crop_plans_user ON crop_plans(user_id,status);
 CREATE INDEX IF NOT EXISTS idx_crop_tasks_due ON crop_plan_tasks(due_date,is_completed,reminder_sent_at);
+
+
+-- Farmer-entered day-by-day crop observations.
+CREATE TABLE IF NOT EXISTS crop_daily_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  plan_id INTEGER NOT NULL,
+  log_date TEXT NOT NULL,
+  growth_stage TEXT,
+  plant_condition TEXT,
+  soil_moisture TEXT,
+  rainfall_mm REAL,
+  notes TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (plan_id, log_date),
+  FOREIGN KEY (plan_id) REFERENCES crop_plans(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_crop_daily_logs_plan_date ON crop_daily_logs(plan_id, log_date DESC);
