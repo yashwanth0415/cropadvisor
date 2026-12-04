@@ -18,3 +18,28 @@
 @media(prefers-reduced-motion:reduce){.pp-page.pp-enter>*,.cs-home-assistant{animation:none!important;transition:none!important}}
 
 .pp-landing-enso{display:flex;align-items:center;justify-content:space-between;gap:16px;max-width:1200px;margin:26px auto;padding:16px 20px;border:1px solid var(--line,#e4e9e3);border-radius:16px;background:var(--surface,#fff);box-shadow:0 12px 32px rgba(20,55,35,.06)}.pp-landing-enso>div{display:grid;gap:5px}.pp-landing-enso strong{font-size:16px}.pp-landing-enso small{font-size:12px;color:var(--muted,#68776d)}.pp-landing-enso a{font-size:12px;font-weight:700;color:var(--green,#236746);white-space:nowrap}.pp-landing-chat{max-width:1200px;margin:34px auto;display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,.9fr);gap:22px;align-items:center}.pp-landing-chat h2{margin:8px 0}.pp-landing-chat p{color:var(--muted,#68776d);line-height:1.6}.pp-landing-chat .cs-language-picker{margin-top:12px}.cs-public-chat-thread{max-height:180px;overflow:auto;padding:10px 12px;border:1px solid var(--line,#e4e9e3);border-radius:12px;background:var(--cream,#f5f6f1)}.cs-public-chat-line{margin:6px 0;font-size:13px;line-height:1.5}.cs-public-chat-line.is-user{text-align:right}.cs-public-chat-form{display:flex;gap:8px;margin-top:10px}.cs-public-chat-form input{flex:1;min-width:0;padding:12px;border:1px solid var(--line,#e4e9e3);border-radius:10px;background:var(--surface,#fff);color:inherit;font:inherit}.cs-public-chat-form button{white-space:nowrap}@media(max-width:760px){.pp-landing-enso{align-items:flex-start;flex-direction:column;margin:20px 14px}.pp-landing-chat{grid-template-columns:1fr;margin:22px 14px}.cs-public-chat-form{flex-direction:column}.cs-public-chat-form button{width:100%}}
+
+
+/* ClimateSaathi chat: deep botanical surfaces with accessible contrast. */
+.cs-chat-thread{background:linear-gradient(145deg,#102b21 0%,#16392b 55%,#1b4433 100%);}
+.cs-chat-bubble{background:#244b38;color:#f1f7ef;border:1px solid rgba(193,225,190,.14);box-shadow:0 8px 22px rgba(0,0,0,.12);}
+.cs-chat-message.is-assistant .cs-chat-avatar{background:#315c43;color:#e6f4df;}
+.cs-chat-message.is-user .cs-chat-bubble{background:#78a96c;color:#102719;border-color:transparent;}
+.cs-chat-bubble small{color:#c6dfc2;opacity:1;}
+.cs-chat-form{background:#102b21;border-top-color:rgba(193,225,190,.16);}
+.cs-chat-form textarea,.cs-home-chat-form textarea{background:#1b3c2d;border-color:#42634b;color:#f3f8f1;}
+.cs-chat-form textarea::placeholder,.cs-home-chat-form textarea::placeholder{color:#b0c7b0;}
+.cs-chat-form textarea:focus,.cs-home-chat-form textarea:focus{outline:none;border-color:#91bd7e;box-shadow:0 0 0 3px rgba(145,189,126,.18);}
+.cs-chat-panel{background:#163426;border-color:#345440;}
+.cs-chat-header{background:#163426;border-bottom-color:rgba(193,225,190,.16);color:#f1f7ef;}
+.cs-chat-header .pp-eyebrow,.cs-chat-status{color:#b8d2b5;}
+.cs-chat-status{border-color:#45664c;}
+.cs-chat-status.is-ready{color:#b9e4a9;border-color:#78a96c;}
+.cs-chat-panel>.pp-data-note{color:#c0d3bf;border-color:rgba(193,225,190,.22);}
+.cs-public-chat-thread{background:#163426;border-color:#345440;color:#f1f7ef;}
+.cs-public-chat-line:not(.is-user){background:#244b38;color:#f1f7ef;padding:9px 11px;border-radius:12px;}
+.cs-public-chat-line.is-user{color:#c8e7bd;}
+.cs-public-chat-form input{background:#1b3c2d;border-color:#42634b;color:#f3f8f1;}
+.cs-public-chat-form input::placeholder{color:#b0c7b0;}
+:root[data-theme="dark"] .cs-chat-panel{background:#122b20;}
+@media(prefers-reduced-motion:reduce){.cs-chat-bubble{box-shadow:none;}}
