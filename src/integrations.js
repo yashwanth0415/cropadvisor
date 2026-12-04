@@ -130,7 +130,7 @@ async function generateFarmerAnswer({ message, history = [], farmer = {}, weathe
     parts: [{ text: String(item.text || '').slice(0,1800) }]
   })).filter(item => item.parts[0].text.trim());
   const context = {
-    farmer: { name: farmer.name || 'Farmer', language, village: farmer.village || null, district: farmer.district || null, state: farmer.state || null, soil: farmer.soil_type || null, irrigation: farmer.irrigation_type || null, farmSizeAcres: farmer.farm_size_acres ?? null },
+    farmer: { name: 'Farmer', language, village: farmer.village || null, district: farmer.district || null, state: farmer.state || null, soil: farmer.soil_type || null, irrigation: farmer.irrigation_type || null, farmSizeAcres: farmer.farm_size_acres ?? null },
     weather: weather.available ? {
       available: true, location: weather.location, source: weather.source, model: weather.model, modelTime: weather.modelTime,
       current: weather.current, nextForecastDays: (weather.forecastDaily || []).slice(0,7)
