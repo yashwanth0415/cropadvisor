@@ -402,19 +402,51 @@
     let w;
     try { w = await api('/api/weather'); }
     catch (error) {
-      return intro('WEATHER FOR YOUR FARM',t('wxTitle'),t('wxDesc'),'<button class="btn btn-outline" data-action="refresh-weather">View weather overview</button>') + '<section class="pp-panel pp-weather-unavailable"><span class="pp-eyebrow">WEATHER SERVICE CONNECTION</span><h2>Weather data could not be loaded</h2><p>' + esc(error.message || 'Weather information could not be loaded from the app server.') + '</p><p class="pp-muted pp-small">Check your saved farm location and try again. If this continues, the server weather request needs attention.</p><button class="btn btn-primary" data-action="refresh-weather">View weather overview</button></section>';
+      return intro('WEATHER FOR YOUR FARM', t('wxTitle'), t('wxDesc'),
+        '<button class="btn btn-outline" data-action="refresh-weather">' + t('wxReload') + '</button>') +
+        '<section class="pp-panel pp-weather-unavailable"><span class="pp-eyebrow">' + t('wxService') + '</span><h2>' + t('wxCurrentNA') + '</h2><p>' +
+        esc(error.message || 'Weather information could not be loaded from the app server.') +
+        '</p><button class="btn btn-primary" data-action="refresh-weather">' + t('wxReload') + '</button></section>';
     }
-    const forecasts = (w.forecastDaily || []).map((day) => '<div class="pp-forecast-day"><strong>' + esc(day.day) + '</strong><span class="pp-ficon">' + esc(day.icon) + '</span><small>' + esc(day.condition) + '</small><strong>' + number(day.high) + '° / ' + number(day.low) + '°</strong><small>' + (day.rain == null ? '+t('wxRainNA')+' : 'Rain chance ' + number(day.rain) + '%') + '</small><small>' + (day.rainfallMm == null ? '+t('wxRainfallNA')+' : number(day.rainfallMm,1) + ' mm rain') + '</small></div>').join('');
+    const forecasts = (w.forecastDaily || []).map((day) =>
+      '<div class="pp-forecast-day"><strong>' + esc(day.day) + '</strong><span class="pp-ficon">' + esc(day.icon) +
+      '</span><small>' + esc(day.condition) + '</small><strong>' + number(day.high) + '° / ' + number(day.low) +
+      '°</strong><small>' + (day.rain == null ? t('wxRainNA') : 'Rain chance ' + number(day.rain) + '%') +
+      '</small><small>' + (day.rainfallMm == null ? t('wxRainfallNA') : number(day.rainfallMm, 1) + ' mm rain') +
+      '</small></div>').join('');
+    const advisory = w.advisory === 'Live weather observations and forecasts are currently unavailable. Displayed readings are not current or location-calibrated; do not use them to decide sowing, irrigation, spraying or other farm operations.'
+      ? t('wxAdvisory') : (w.advisory || t('wxForecastOff'));
     const current = w.available
-      ? '<section class="pp-grid-2"><article class="weather-card pp-weather-hero"><div class="weather-card-top"><div><span class="pp-weather-label">'+t('wxOverview')+' · ' + esc(w.location).toUpperCase() + '</span><h2>' + number(w.current.temp) + '°<small>C</small></h2><p class="pp-weather-line">' + esc(w.current.condition) + ' · feels like ' + number(w.current.feels) + '°</p></div><div class="pp-weather-hero-icon">' + esc(w.current.icon) + '</div></div><div class="pp-weather-stats"><div><small>'+t('wxHumidity')+'</small><strong>' + number(w.current.humidity) + '%</strong></div><div><small>'+t('wxRain')+'</small><strong>' + number(w.current.rain,1) + ' mm</strong></div><div><small>'+t('wxWind')+'</small><strong>' + number(w.current.wind) + ' km/h</strong></div></div><div class="weather-card-foot"><small>'+t('wxLiveOff')+'</small></div></article>' + '<article class="pp-panel"><span class="pp-eyebrow">'+t('wxStatus')+'</span><h2>'+t('wxSelected')+'</h2><p class="pp-muted">' + esc(w.advisory === 'Live weather observations and forecasts are currently unavailable. Displayed readings are not current or location-calibrated; do not use them to decide sowing, irrigation, spraying or other farm operations.' ? t('wxAdvisory') : w.advisory) + '</p><p class="pp-muted pp-small">'+t('wxNote')+'</p></article></section>'
-      : '<section class="pp-panel pp-weather-unavailable"><span class="pp-eyebrow">WEATHER SERVICE</span><h2>Current weather is unavailable</h2><p>' + esc(w.advisory || t('wxForecastOff')) + '</p><p class="pp-muted pp-small">Location: ' + esc(w.location || 'Selected farm') + '</p>' + (w.error ? '<p class="pp-muted pp-small">Provider detail: ' + esc(w.error) + '</p>' : '') + '<button class="btn btn-primary" data-action="refresh-weather">View weather overview</button></section>';
+      ? '<section class="pp-grid-2"><article class="weather-card pp-weather-hero"><div class="weather-card-top"><div><span class="pp-weather-label">' +
+        t('wxOverview') + ' · ' + esc(w.location).toUpperCase() + '</span><h2>' + number(w.current.temp) +
+        '°<small>C</small></h2><p class="pp-weather-line">' + esc(w.current.condition) + ' · feels like ' +
+        number(w.current.feels) + '°</p></div><div class="pp-weather-hero-icon">' + esc(w.current.icon) +
+        '</div></div><div class="pp-weather-stats"><div><small>' + t('wxHumidity') + '</small><strong>' +
+        number(w.current.humidity) + '%</strong></div><div><small>' + t('wxRain') + '</small><strong>' +
+        number(w.current.rain, 1) + ' mm</strong></div><div><small>' + t('wxWind') + '</small><strong>' +
+        number(w.current.wind) + ' km/h</strong></div></div><div class="weather-card-foot"><small>' +
+        t('wxLiveOff') + '</small></div></article><article class="pp-panel"><span class="pp-eyebrow">' +
+        t('wxStatus') + '</span><h2>' + t('wxSelected') + '</h2><p class="pp-muted">' + esc(advisory) +
+        '</p><p class="pp-muted pp-small">' + t('wxNote') + '</p></article></section>'
+      : '<section class="pp-panel pp-weather-unavailable"><span class="pp-eyebrow">' + t('wxService') +
+        '</span><h2>' + t('wxCurrentNA') + '</h2><p>' + esc(advisory) + '</p><p class="pp-muted pp-small">Location: ' +
+        esc(w.location || 'Selected farm') + '</p><button class="btn btn-primary" data-action="refresh-weather">' +
+        t('wxReload') + '</button></section>';
     const forecastsPanel = w.available
-      ? '<section class="pp-section">' + sectionHead(''+t('wxFive')+'',''+t('wxFeed')+'') + '<div class="pp-weather-forecast">' + (forecasts || emptyState('☁️','+t('wxForecastNA')+','Live forecast is currently unavailable.')) + '</div></section><section class="pp-section pp-panel pp-horizon-panel">' + sectionHead(''+t('wxSeasonOff')+'',''+t('wxNoSeason')+'') + seasonalPeriodCards(w) + '<div class="pp-confidence-note"><p>' + esc((w.seasonal && (w.seasonal.confidenceNote || w.seasonal.summary)) || 'Seasonal outlook unavailable.') + '</p></div></section><div class="pp-data-note">Live weather and seasonal forecast services are currently unavailable. Displayed readings are not live and should not guide farm decisions.</div>'
-      : '<div class="pp-data-note">Weather-based crop scoring is not reliable until valid weather data is available. Check your farm location and retry. No live weather readings are available.</div>';
-    return intro('WEATHER FOR YOUR FARM',t('wxTitle'),t('wxDesc'),'<button class="btn btn-outline" data-action="refresh-weather">'+t('wxReload')+'</button>') + current + forecastsPanel;
+      ? '<section class="pp-section">' + sectionHead(t('wxFive'), t('wxFeed')) +
+        '<div class="pp-weather-forecast">' + (forecasts || emptyState('☁️', t('wxForecastNA'), t('wxForecastOff'))) +
+        '</div></section><section class="pp-section pp-panel pp-horizon-panel">' +
+        sectionHead(t('wxSeasonOff'), t('wxNoSeason')) + seasonalPeriodCards(w) +
+        '<div class="pp-confidence-note"><p>' +
+        esc((w.seasonal && (w.seasonal.confidenceNote || w.seasonal.summary)) || t('wxNoSeason')) +
+        '</p></div></section><div class="pp-data-note">' + t('wxNote') + '</div>'
+      : '<div class="pp-data-note">' + t('wxNote') + '</div>';
+    return intro('WEATHER FOR YOUR FARM', t('wxTitle'), t('wxDesc'),
+      '<button class="btn btn-outline" data-action="refresh-weather">' + t('wxReload') + '</button>') +
+      current + forecastsPanel;
   }
 
-    async function pageClimate() {
+  async function pageClimate() {
     let c;
     try { c = await api('/api/climate'); }
     catch (error) {
