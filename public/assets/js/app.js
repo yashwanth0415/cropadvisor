@@ -28,6 +28,48 @@
     { path: '/climate', key: 'climate', icon: '◉' }, { path: '/notifications', key: 'notifications', icon: '♢' }
   ];
   const t = (key) => (LANG[state.language] && LANG[state.language][key]) || LANG.en[key] || key;
+  // Translate catalog-backed UI text after every render, including dynamically inserted components.
+  // Only exact catalog phrases are translated; farmer-entered data, crop names and measurements stay intact.
+  const translateRenderedUi = (root = app) => {
+    const language = LANG[state.language] ? state.language : 'en';
+    if (language === 'en' || !root) return;
+    const phraseMap = new Map();
+    Object.keys(LANG.en).forEach((key) => {
+      const source = LANG.en[key];
+      const translated = LANG[language]?.[key];
+      if (typeof source === 'string' && translated && source !== translated) phraseMap.set(source.trim(), translated);
+    });
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const textNodes = [];
+    while (walker.nextNode()) textNodes.push(walker.currentNode);
+    textNodes.forEach((node) => {
+      const original = node.nodeValue;
+      const trimmed = original.trim();
+      const translated = phraseMap.get(trimmed);
+      if (translated) node.nodeValue = original.replace(trimmed, translated);
+    });
+    root.querySelectorAll('[placeholder], [aria-label], [title], input[type="submit"], input[type="button"]').forEach((element) => {
+      ['placeholder', 'aria-label', 'title', 'value'].forEach((attribute) => {
+        if (!element.hasAttribute(attribute)) return;
+        const translated = phraseMap.get(element.getAttribute(attribute).trim());
+        if (translated) element.setAttribute(attribute, translated);
+      });
+    });
+  };
+
+  if (typeof MutationObserver !== 'undefined' && app) {
+    const uiTranslationObserver = new MutationObserver((records) => {
+      records.forEach((record) => {
+        if (record.type === 'childList') record.addedNodes.forEach((node) => {
+          if (node.nodeType === Node.ELEMENT_NODE) translateRenderedUi(node);
+          else if (node.nodeType === Node.TEXT_NODE) translateRenderedUi(node.parentElement || app);
+        });
+        else if (record.type === 'characterData') translateRenderedUi(record.target.parentElement || app);
+      });
+    });
+    uiTranslationObserver.observe(app, { childList: true, subtree: true, characterData: true });
+  }
+
   const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
   const number = (value, digits = 0) => value == null || value === '' || !Number.isFinite(Number(value)) ? '—' : Number(value).toLocaleString(undefined, { maximumFractionDigits: digits });
   const dateText = (value, options = { day: 'numeric', month: 'short' }) => {
@@ -753,7 +795,7 @@
     try {
       const session = await api('/api/session');
       if (session.authenticated) {
-        state.user = session.user; state.csrf = session.csrf; state.farm = session.farm; state.language = session.user.language || 'en';
+        state.user = session.user; state.csrf = session.csrf; state.farm = session.farm; state.language = (['en','te','hi','ta','kn','mr'].includes(savedLanguage) ? savedLanguage : (['en','te','hi','ta','kn','mr'].includes(session.user.language) ? session.user.language : 'en'));
         if (!location.hash) location.hash = '#/dashboard';
       } else if (!location.hash) location.hash = '#/welcome';
     } catch (_) {
